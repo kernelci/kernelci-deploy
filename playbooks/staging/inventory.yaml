@@ -1,0 +1,6 @@
+all:
+  hosts:
+    kernelci-staging:
+      ansible_host: staging.kernelci.org
+      ansible_port: 22022
+      ansible_user: kernelci
