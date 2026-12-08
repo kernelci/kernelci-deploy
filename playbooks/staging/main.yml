@@ -1,0 +1,33 @@
+- name: Manage certificate renewal on the staging server
+  hosts: kernelci-staging
+  become: true
+  gather_facts: false
+  vars:
+    certbot_lineages:
+      - staging.kernelci.org
+      - chromeos.staging.kernelci.org
+    certbot_deploy_hook: /usr/bin/systemctl reload nginx
+  tasks:
+    - name: Install Certbot and its nginx authenticator
+      ansible.builtin.apt:
+        name:
+          - certbot
+          - python3-certbot-nginx
+        state: present
+
+    - name: Configure each existing certificate for unattended renewal
+      ansible.builtin.include_tasks: renewal.yml
+      loop: "{{ certbot_lineages }}"
+      loop_control:
+        loop_var: certbot_lineage
+
+    - name: Enable the packaged Certbot timer
+      ansible.builtin.systemd:
+        name: certbot.timer
+        enabled: true
+        state: started
+
+    - name: Verify renewal using the saved settings
+      ansible.builtin.command: /usr/bin/certbot renew --dry-run --no-random-sleep-on-renew --non-interactive
+      changed_when: false
+      when: certbot_verify_renewal | default(false) | bool

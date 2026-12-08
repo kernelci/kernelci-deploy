@@ -59,6 +59,25 @@ This directory contains scripts and configuration files for local installation o
 ## playbooks/*
 This directory contains Ansible playbooks and roles for deploying and managing KernelCI services. Right now we have only complete playbook for production server, incomplete for monitoring server, and some roles for monitoring in `all` directory (node_exporter listening on port 2000)
 
+### playbooks/staging
+
+This playbook manages renewal for the existing `staging.kernelci.org` and
+`chromeos.staging.kernelci.org` certificates on the staging API and pipeline host.
+It uses the Debian Certbot timer, nginx authentication and an nginx reload
+after each successful renewal.
+
+```sh
+cd playbooks/staging
+ansible-playbook -i inventory.yaml main.yml --check
+ansible-playbook -i inventory.yaml main.yml
+```
+
+If a certificate's saved settings have drifted, the playbook tests the new
+settings against Let's Encrypt staging, then renews that certificate once to
+save them with Certbot 2.1. Subsequent runs leave issuance to the timer.
+Add `-e certbot_verify_renewal=true` to a normal run to test the saved
+settings for both certificates.
+
 ### playbooks/dashboard
 Playbook for the web dashboard host, which runs the production dashboard
 (dashboard.kernelci.org, d.kernelci.org) and the staging one
