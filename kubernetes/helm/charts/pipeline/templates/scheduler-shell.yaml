@@ -18,9 +18,9 @@ spec:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
     spec:
       initContainers:
-        - name: wait-for-api
-          image: {{ .Values.waitForApi.image | quote }}
-          command: [sh, -c, {{ printf "until curl --fail --silent --insecure %s; do echo 'Waiting for API endpoint...'; sleep 5; done" .Values.waitForApi.url | quote }}]
+        {{- if dig "waitForApi" true $component }}
+        {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
+        {{- end }}
         - name: credentials
           image: "{{ .Values.credentialsInit.image.repository }}:{{ .Values.credentialsInit.image.tag }}"
           imagePullPolicy: {{ .Values.credentialsInit.image.pullPolicy }}
@@ -29,7 +29,7 @@ spec:
             - {name: tmpsecrets, mountPath: /tmp/secrets}
             - {name: k8scredentials, mountPath: /tmp/k8s, readOnly: true}
       containers:
-        - name: scheduler-shell
+        - name: {{ default "scheduler-shell" $component.containerName | quote }}
           image: "{{ $component.image.repository }}:{{ $component.image.tag }}"
           imagePullPolicy: {{ $component.image.pullPolicy }}
           command: {{ toJson $component.command }}
@@ -53,8 +53,7 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: secrets, mountPath: /secrets}
-            - {name: config-volume, mountPath: /config}
-            - {name: config-volume, mountPath: /home/kernelci/config}
+            {{- include "kernelci-pipeline.configMounts" . | nindent 12 }}
             - {name: tmpsecrets, mountPath: /home/kernelci/secrets}
             - {name: tmpsecrets, mountPath: /home/kernelci/.kube, subPath: k8s-credentials/.kube}
             - {name: tmpsecrets, mountPath: /home/kernelci/.config/gcloud, subPath: k8s-credentials/.config/gcloud}

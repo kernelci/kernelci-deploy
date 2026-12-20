@@ -1,3 +1,6 @@
+# Set by plan_adoption.py during the phased handover.
+migrationMode: false
+
 # Image used only by the scheduler credentials init containers.
 credentialsInit:
   image:
@@ -15,10 +18,15 @@ secrets:
   kubernetesCredentials: k8scredentials
 
 pipelineConfig:
+  # The existing AKS Deployments mount /config only. Do not mask files
+  # packaged in the image on the first rollout.
+  mountAtWorkdir: true
   existingConfigMap: ""
   files: []
 
 environment:
+  # Preserve an existing KCIDB endpoint reference without importing its data.
+  existingConfigMap: ""
   kcidbRest: ""
   # Optional key in secrets.pipeline for a credential-bearing endpoint.
   kcidbRestSecretKey: ""
@@ -119,6 +127,7 @@ components:
     resources: {requests: {memory: 1Gi, cpu: 500m}}
 
 lavaCallback:
+  readinessPath: ""
   enabled: true
   replicas: 1
 
@@ -135,4 +144,3 @@ gateway:
   compression: false
   serviceAnnotations:
     service.beta.kubernetes.io/azure-load-balancer-internal: "true"
-

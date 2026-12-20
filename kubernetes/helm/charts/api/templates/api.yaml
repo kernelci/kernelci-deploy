@@ -1,3 +1,4 @@
+{{- $configName := default "kernelci-api-config" .Values.config.existingConfigMap -}}
 {{- $mongo := .Values.mongo | default dict -}}
 {{- $mongoHost := .Values.waitForMongo.host -}}
 {{- $mongoPort := .Values.waitForMongo.port -}}
@@ -9,6 +10,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: api
+  {{- if .Values.migrationMode }}
+  annotations:
+    kernelci.org/helm-migration: "true"
+  {{- end }}
   labels:
     {{- include "kernelci-api.labels" . | nindent 4 }}
     app: api
@@ -44,6 +49,12 @@ spec:
               containerPort: 8000
           command: [uvicorn]
           args: [api.main:versioned_app, --port, "8000", --host, 0.0.0.0]
+          {{- with .Values.readinessPath }}
+          readinessProbe:
+            httpGet: {path: {{ . | quote }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- end }}
           env:
             - name: SECRET_KEY
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: secret-key}}
@@ -55,11 +66,11 @@ spec:
               {{- if and (not $mongo.enabled) .Values.config.mongoServiceSecretKey }}
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: {{ .Values.config.mongoServiceSecretKey }}}}
               {{- else }}
-              valueFrom: {configMapKeyRef: {name: kernelci-api-config, key: mongo_service}}
+              valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: mongo_service}}
               {{- end }}
             {{- range $name, $key := dict "EMAIL_SENDER" "email_sender" "SMTP_HOST" "smtp_host" "SMTP_PORT" "smtp_port" "REDIS_HOST" "redis_host" }}
             - name: {{ $name }}
-              valueFrom: {configMapKeyRef: {name: kernelci-api-config, key: {{ $key }}}}
+              valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: {{ $key }}}}
             {{- end }}
 ---
 apiVersion: v1

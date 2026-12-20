@@ -4,6 +4,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: lava-callback
+  {{- if .Values.migrationMode }}
+  annotations:
+    kernelci.org/helm-migration: "true"
+  {{- end }}
   labels:
     {{- include "kernelci-pipeline.labels" . | nindent 4 }}
     app: lava-callback
@@ -18,11 +22,9 @@ spec:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
     spec:
       initContainers:
-        - name: wait-for-api
-          image: {{ .Values.waitForApi.image | quote }}
-          command: [sh, -c, {{ printf "until curl --fail --silent --insecure %s; do echo 'Waiting for API endpoint...'; sleep 5; done" .Values.waitForApi.url | quote }}]
+        {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
       containers:
-        - name: lava-callback
+        - name: {{ default "lava-callback" $component.containerName | quote }}
           image: "{{ $component.image.repository }}:{{ $component.image.tag }}"
           imagePullPolicy: {{ $component.image.pullPolicy }}
           workingDir: /home/kernelci
@@ -34,10 +36,15 @@ spec:
             - {name: KCI_SETTINGS, value: /secrets/kernelci.toml}
           ports:
             - {name: http, containerPort: 8000}
+          {{- with .Values.lavaCallback.readinessPath }}
+          readinessProbe:
+            httpGet: {path: {{ . | quote }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- end }}
           volumeMounts:
             - {name: secrets, mountPath: /secrets}
-            - {name: config-volume, mountPath: /config}
-            - {name: config-volume, mountPath: /home/kernelci/config}
+            {{- include "kernelci-pipeline.configMounts" . | nindent 12 }}
       volumes:
         - name: secrets
           secret: {secretName: {{ .Values.secrets.pipeline }}}
@@ -55,4 +62,3 @@ spec:
     - {name: http, port: 80, targetPort: 8000}
   selector: {app: lava-callback}
 {{- end }}
-

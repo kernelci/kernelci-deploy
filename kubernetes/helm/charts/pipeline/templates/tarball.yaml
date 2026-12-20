@@ -18,11 +18,9 @@ spec:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
     spec:
       initContainers:
-        - name: wait-for-api
-          image: {{ .Values.waitForApi.image | quote }}
-          command: [sh, -c, {{ printf "until curl --fail --silent --insecure %s; do echo 'Waiting for API endpoint...'; sleep 5; done" .Values.waitForApi.url | quote }}]
+        {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
       containers:
-        - name: tarball
+        - name: {{ default "tarball" $component.containerName | quote }}
           image: "{{ $component.image.repository }}:{{ $component.image.tag }}"
           imagePullPolicy: {{ $component.image.pullPolicy }}
           command: {{ toJson $component.command }}
@@ -46,8 +44,7 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: secrets, mountPath: /secrets}
-            - {name: config-volume, mountPath: /config}
-            - {name: config-volume, mountPath: /home/kernelci/config}
+            {{- include "kernelci-pipeline.configMounts" . | nindent 12 }}
             - {name: src, mountPath: /home/kernelci/pipeline/data/src}
       volumes:
         - name: secrets

@@ -18,11 +18,9 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       initContainers:
-        - name: wait-for-api
-          image: {{ .Values.waitForApi.image | quote }}
-          command: [sh, -c, {{ printf "until curl --fail --silent --insecure %s; do echo 'Waiting for API endpoint...'; sleep 5; done" .Values.waitForApi.url | quote }}]
+        {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
       containers:
-        - name: pipeline-kcidb
+        - name: {{ default "pipeline-kcidb" $component.containerName | quote }}
           image: "{{ $component.image.repository }}:{{ $component.image.tag }}"
           imagePullPolicy: {{ $component.image.pullPolicy }}
           command: {{ toJson $component.command }}
@@ -33,7 +31,7 @@ spec:
               {{- if .Values.environment.kcidbRestSecretKey }}
               valueFrom: {secretKeyRef: {name: {{ .Values.secrets.pipeline }}, key: {{ .Values.environment.kcidbRestSecretKey }}}}
               {{- else }}
-              valueFrom: {configMapKeyRef: {name: kernelci-pipeline-env, key: KCIDB_REST}}
+              valueFrom: {configMapKeyRef: {name: {{ default "kernelci-pipeline-env" .Values.environment.existingConfigMap | quote }}, key: KCIDB_REST}}
               {{- end }}
             - {name: GOOGLE_APPLICATION_CREDENTIALS, value: /secrets/kcidb-credentials.json}
             {{- range $key, $value := $component.env }}
@@ -53,8 +51,7 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: secrets, mountPath: /secrets}
-            - {name: config-volume, mountPath: /config}
-            - {name: config-volume, mountPath: /home/kernelci/config}
+            {{- include "kernelci-pipeline.configMounts" . | nindent 12 }}
       volumes:
         - name: secrets
           secret: {secretName: {{ .Values.secrets.pipeline }}}
