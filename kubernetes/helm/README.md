@@ -1,5 +1,11 @@
 # KernelCI Helm charts
 
+**Existing AKS installation?** Follow the [phased adoption guide](AKS-MIGRATION.md).
+It keeps the existing data stores, configuration and NGINX endpoints available.
+The environment files below are bootstrap settings. The wrapper checks ownership
+of the API and callback Deployments before provisioning or upgrading applications.
+A legacy owner, a foreign release or the migration annotation blocks these paths.
+
 API and Pipeline are independent Helm releases in separate namespaces. This
 directory is a deployment workspace, not an umbrella chart.
 
@@ -161,6 +167,8 @@ The supplied targets are:
 
 Review the selected environment files before deployment. Source branches,
 workload image repositories and `build.imagePrefix` are separate settings.
+The supplied target assumes an existing cert-manager release. For a fresh cluster
+install it separately or explicitly opt into `certManager.install` first.
 
 ### Prerequisites and initial deployment
 
@@ -270,11 +278,9 @@ installation. They optionally include `id_rsa` and
 `full` creates namespaces, credentials and cluster services, provisions public
 IP/DNS resources where requested by Gateway annotations, and deploys both charts.
 It renders both charts before making cluster changes and preserves existing
-namespaces. It does not build application images. Required credentials and local
-credential files must be present for initial deployment; their checks occur during
-credential creation, after namespace/network provisioning has begun. Failures do
-not roll back earlier steps. Omitting the command defaults to `full`, so use an
-explicit command when invoking the script.
+namespaces. It validates the required credentials before provisioning. Later failures can
+leave earlier changes applied. Specify the command and both environment selectors
+explicitly for credential writes.
 
 After editing the environment YAML files, apply configuration without image
 builds or infrastructure provisioning:
@@ -430,17 +436,12 @@ image pins, even if installed component repositories differ. Set the build prefi
 to the intended publication/deployment registry before running it. The directory
 of an existing local checkout does not determine the sources used for this update.
 
-After validating the digests and configuration, and before the first Helm
-upgrade, `deploy.sh update` also writes these image repositories and
-`tag@sha256:<digest>` pins into the selected environment's
-`environments/${DEPLOYMENT}/${ENVIRONMENT}/api-values.yaml` and
-`pipeline-values.yaml`. This includes the scheduler credentials init image.
-Missing image keys are added, and unrelated values are retained. Both YAML
-edits are staged before replacing the files; a parsing error stops deployment
-without changing either file. The files retain the attempted pins if a Helm
-upgrade subsequently fails, matching the legacy updater's behavior. Other
-deployments/environments and chart defaults are left unchanged. These edits
-remain local working-tree changes; the updater does not commit them.
+Before the first Helm upgrade, `deploy.sh update` stages and validates both
+local image pin edits. It publishes the new repositories and `tag@sha256:<digest>`
+pins to the selected environment's `api-values.yaml` and `pipeline-values.yaml`
+only after both releases and the final trigger restore succeed. This includes
+the scheduler credentials init image. Check both files after any filesystem
+error since they are renamed separately. These remain local edits.
 
 API is upgraded first with `--wait`. Pipeline is upgraded with the trigger
 scaled to zero, and the trigger's previous replica count is restored in a
@@ -485,7 +486,11 @@ Each directory can be absolute or relative to `kubernetes/helm`, independently
 of the caller's working directory. File lists contain literal paths relative to
 their entry's directory; absolute file paths, parent traversal and glob patterns
 are not supported. `files: all` recursively includes `.yaml` and `.yml` files
-in sorted order. Other file types are ignored.
+in sorted order. To include public runtime files, list `runtime/*.jinja2`
+templates by their individual relative paths, `logger.conf` and `kernelci.toml`
+explicitly. Add a second entry for the same directory if also using `files: all`.
+Use a reviewed source checkout. These files become ConfigMap data and Helm
+release values visible to readers. Keep credentials in Secrets.
 
 The include list and each file list must be nonempty. Every directory and file
 must exist and be readable. Selected files must have unique basenames across
@@ -525,11 +530,15 @@ helm upgrade --install kernelci-pipeline kubernetes/helm/charts/pipeline \
 
 For direct use with another API namespace, update `waitForApi.url`. The Pipeline
 chart accepts configuration through `pipelineConfig.files` or a pre-created
-ConfigMap through `pipelineConfig.existingConfigMap`. Secrets and ConfigMaps
+ConfigMap through `pipelineConfig.existingConfigMap`. When the external name is
+empty, `pipelineConfig.managedConfigMap` selects the chart-owned name (default
+`pipeline-configmap`). Use `pipelineConfig.mountAtWorkdir=false` for a
+`/config`-only mount. The API and KCIDB environment maps can also stay external
+via `config.existingConfigMap` and `environment.existingConfigMap`. Secrets and ConfigMaps
 referenced by a workload must exist in that workload's namespace.
 
-These examples use the kernelci-org values' MongoDB StatefulSet, Secret-backed KCIDB
-endpoint and externally supplied TLS Secrets. Direct Helm commands do not read
+These bootstrap examples use external MongoDB, Secret-backed KCIDB
+and chart-managed certificates with staging ACME. Direct Helm commands do not read
 `deployment.yaml` or `deploy.cfg`, provision Azure resources, collect the Pipeline
 include list or derive cross-release settings. When switching to a public KCIDB
 URL, clear `environment.kcidbRestSecretKey`; when switching to external MongoDB,
@@ -547,11 +556,12 @@ backups, shell access, and restarts. An unrecognised command prints usage.
 
 ## Envoy Gateway
 
-The API and Pipeline charts now use Gateway API v1 and Envoy Gateway instead
-of Ingress. Each owns a Gateway, EnvoyProxy, HTTPS HTTPRoute, HTTP-to-HTTPS
-redirect, BackendTrafficPolicy, and Certificate. Gateway settings use the
-`gateway` values key. The former `ingress` key, `className`, and nginx annotations
-are no longer used. `gateway.enabled=false` disables these resources.
+Each chart can create its own Gateway, EnvoyProxy, HTTPRoutes, traffic policies
+and optional Certificate. Set `gateway.enabled=false` to keep the application
+behind an existing Ingress. The API's `issuer.enabled` is independent.
+Use `gateway.serviceType=ClusterIP` for internal preview. LoadBalancer is the
+default. Each Gateway can set `gateway.replicas`, `gateway.http1Only` and
+`gateway.redirectStatusCode` independently.
 
 The external Envoy Helm chart installs the controller and its supporting
 resources. The standalone Kubernetes manifest
@@ -625,8 +635,9 @@ Use `"false"` for a public load balancer. In public mode, setting
 supplied through the IPv4 annotation. Newly discovered IPs are written back to
 the corresponding environment values file, never to `deploy.cfg`. The
 resource-group annotation can override `azure.resourceGroup` from `deployment.yaml`;
-the latter supplies its default. Without a DNS label, Azure manages the public
-LoadBalancer address. `apply` never provisions public IP/DNS resources.
+the latter supplies its default. For an existing static IP, supply its resource name with
+`service.beta.kubernetes.io/azure-pip-name`. By default Azure manages the
+public LoadBalancer address. `apply` never provisions public IP/DNS resources.
 
 Internal Gateways skip public-IP and DNS provisioning independently of the
 other chart. Omit the IPv4 annotation for automatic private-IP allocation or
@@ -673,12 +684,17 @@ timeouts. This route takes precedence over the API's catch-all `/` route.
 ### Certificates
 
 Set `certManager.install: true` or `false` in `deployment.yaml` to control whether
-`full` installs or upgrades cert-manager. Installation enables Gateway API
-support. This does not change the charts' Certificate, issuer or TLS settings.
+`full` installs or upgrades cert-manager. Set `certManager.namespace` and
+`certManager.version` to the intended release namespace and chart version.
+The opt-in path enables the Gateway solver and annotates the controller pod
+template to pick up the new configuration. The existing AKS release is
+managed separately.
 
 Install cert-manager before deploying the charts. To use TLS Secrets without
 cert-manager, set `gateway.certificate.create=false` in both charts and
 `issuer.enabled=false` in the API chart, and provide the named TLS Secrets yourself.
+To issue before switching the listener, set `gateway.certificate.name` and
+`gateway.certificate.secretName` independently of `gateway.tlsSecretName`.
 For existing cert-manager installations, enable Gateway API support using the
 configuration for that version and restart the controller after installing the
 Gateway API CRDs. The optional wrapper installation sets
@@ -708,29 +724,7 @@ and leave the optional HTTP-01 issuer disabled.
 
 ### Existing nginx installations
 
-Plan the cutover before running `full` on an existing installation. The wrapper
-does not uninstall the old `ingress-nginx` / `ingress-nginx2` releases. Azure
-cannot assign the same IP to both nginx and Envoy Services.
-
-For staged migration, use temporary Envoy IPs and preserve the old Ingress
-manifests outside these releases before replacing a chart that owns them.
-The wrapper does not delete standalone legacy Ingress resources.
-Test HTTPS, API requests, callback POSTs, redirects,
-certificates, and upload limits on the new addresses before switching DNS.
-TLS Secrets are reused by name; check Certificate ownership before enabling
-their management in these charts.
-
-Alternatively, schedule a maintenance window, release the nginx load balancer
-IPs, and deploy Envoy with the original static IP annotations in the environment values.
-Verify Gateway `Accepted`/`Programmed`, HTTPRoute `Accepted`/`ResolvedRefs`,
-and Certificate readiness:
-
-```sh
-kubectl -n kernelci-api get gateway,httproute,certificate
-kubectl -n kernelci-pipeline get gateway,httproute,certificate
-kubectl -n envoy-gateway-system get deployments,services
-```
-
-Remove old nginx releases after verifying the new endpoints. The cloned
-`kernelci-pipeline/` checkout and legacy scripts outside this Helm workspace
-are not migrated by these changes.
+Use the [AKS migration guide](AKS-MIGRATION.md) to adopt each application behind
+NGINX, preview Envoy, move one public IP at a time and switch TLS independently.
+Keep both NGINX releases and their original Ingress-owned certificates available
+until the rollback window closes.
