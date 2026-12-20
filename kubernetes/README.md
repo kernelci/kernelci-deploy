@@ -1,5 +1,9 @@
 # KernelCI API/Pipeline Kubernetes deployment
 
+For existing AKS workloads, follow the [in-place Helm and Envoy migration](helm/AKS-MIGRATION.md).
+Freeze the legacy deployment writer before adoption. Running both writers
+against the same resources can undo a migration or start duplicate workers.
+
 This document describes how to deploy the KernelCI API and Pipeline services
 using Kubernetes.
 We cover initial deployment, and regular updates of the services.
@@ -98,4 +102,3 @@ After production it is recommended to execute:
 not restarting and not in error state.
 
 After that you can check the services are running correctly by accessing the API and Pipeline services endpoints.
-
