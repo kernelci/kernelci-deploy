@@ -1,4 +1,7 @@
 {{- if not .Values.pipelineConfig.existingConfigMap }}
+{{- if or (not (kindIs "slice" .Values.pipelineConfig.files)) (empty .Values.pipelineConfig.files) }}
+{{- fail "provide a non-empty pipelineConfig.files list or set pipelineConfig.existingConfigMap" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
