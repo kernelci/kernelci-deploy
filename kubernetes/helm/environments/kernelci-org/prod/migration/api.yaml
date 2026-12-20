@@ -1,5 +1,6 @@
 # Input to plan-adoption.py, which supplies the deployed image digests.
 # Keep the current Ingress, issuer, configuration and stores external.
+migrationMode: true
 mongo:
   enabled: false
 redis:
@@ -12,7 +13,21 @@ waitForMongo:
 readinessPath: /latest/
 issuer:
   enabled: false
+  name: kernelci-envoy-issuer
+  privateKeySecretName: letsencrypt-envoy-account
 gateway:
   enabled: false
+  # Preview over the cluster network before assigning a separate public IP.
+  serviceType: ClusterIP
+  serviceAnnotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "false"
+    service.beta.kubernetes.io/azure-load-balancer-resource-group: kernelci-api-1_group
+  http1Only: true
+  redirectStatusCode: 308
+  replicas: 2
+  clusterIssuer: kernelci-envoy-issuer
+  tlsSecretName: api-tls
   certificate:
     create: false
+    name: api-envoy-tls
+    secretName: api-envoy-tls

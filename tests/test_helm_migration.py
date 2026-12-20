@@ -1,5 +1,6 @@
 """Exercise the Helm migration offline with the checked-in target and dummy data."""
 
+import base64
 import os
 from pathlib import Path
 import shutil
@@ -20,11 +21,14 @@ WORKERS = {
 
 @unittest.skipUnless(shutil.which("helm"), "Helm is required to render the chart")
 class HelmMigrationTests(unittest.TestCase):
-    def render(self, chart, values, error=None):
+    def render(self, chart, values, error=None, migration=False):
+        profile = TARGET / (chart + "-values.yaml")
+        if migration:
+            profile = TARGET / "migration" / (chart + ".yaml")
         release = "kernelci-" + chart
         command = [
             "helm", "template", release, str(HELM / "charts" / chart),
-            "--namespace", release, "-f", str(TARGET / (chart + "-values.yaml")),
+            "--namespace", release, "-f", str(profile),
             "-f", "-",
         ]
         result = subprocess.run(
@@ -94,6 +98,71 @@ class HelmMigrationTests(unittest.TestCase):
                     backend = route["rules"][0]["backendRefs"][0]
                     self.assertEqual(backend["name"], service_name)
                     self.assertIn(backend["port"], [p["port"] for p in service["ports"]])
+
+    def test_migration_preview_is_cluster_only_and_preserves_the_ingress_tls_secret(self):
+        for role in ("api", "pipeline"):
+            with self.subTest(role=role):
+                docs = self.render(role, {"gateway": {"enabled": True}}, migration=True)
+                self.assertFalse({"Secret", "Certificate", "ClusterIssuer", "Ingress",
+                                  "ConfigMap", "PersistentVolumeClaim", "StatefulSet"}
+                                 & {kind for kind, _ in docs})
+                proxy = docs["EnvoyProxy", role]["spec"]["provider"]["kubernetes"]
+                self.assertEqual(proxy["envoyService"], {"type": "ClusterIP"})
+                self.assertEqual(proxy["envoyDeployment"]["replicas"], 2)
+                policy = docs["ClientTrafficPolicy", role + "-https"]["spec"]
+                self.assertEqual(policy["tls"]["alpnProtocols"], ["http/1.1"])
+                self.assertEqual(policy["targetRefs"][0]["sectionName"], "https")
+                redirect = docs["HTTPRoute", role + "-https-redirect"]["spec"]
+                self.assertEqual(redirect["rules"][0]["filters"][0]
+                                 ["requestRedirect"]["statusCode"], 308)
+                listener = docs["Gateway", role]["spec"]["listeners"][1]
+                self.assertEqual(listener["tls"]["certificateRefs"][0]["name"], role + "-tls")
+                if role == "api":
+                    events = docs["HTTPRoute", "api-events"]["spec"]["rules"][0]
+                    self.assertEqual(events["timeouts"], {"request": "0s", "backendRequest": "0s"})
+                    self.assertEqual(docs["BackendTrafficPolicy", "api-events"]["spec"]
+                                     ["timeout"]["http"]["streamIdleTimeout"], "0s")
+
+    def test_no_implicit_azure_ip_on_migration(self):
+        key = "service.beta.kubernetes.io/azure-pip-name"
+        for role in ("api", "pipeline"):
+            gateway = {"enabled": True, "serviceType": "LoadBalancer"}
+            self.render(role, {"gateway": gateway}, error="azure-pip-name", migration=True)
+            gateway["serviceAnnotations"] = {key: "test-ip"}
+            docs = self.render(role, {"gateway": gateway}, migration=True)
+            service = docs["EnvoyProxy", role]["spec"]["provider"]["kubernetes"]["envoyService"]
+            self.assertEqual(service["annotations"][key], "test-ip")
+            self.assertEqual(service["externalTrafficPolicy"], "Local")
+            self.assertNotIn("service.beta.kubernetes.io/azure-dns-label-name", service["annotations"])
+
+    def test_issue_first_then_change_only_the_served_secret(self):
+        for role in ("api", "pipeline"):
+            gateway = {"enabled": True, "certificate": {"create": True}}
+            issuing = self.render(role, {"gateway": gateway}, migration=True)
+            new = role + "-envoy-tls"
+            cert = issuing["Certificate", new]["spec"]
+            self.assertEqual(cert["secretName"], new)
+            self.assertEqual(cert["issuerRef"]["name"], "kernelci-envoy-issuer")
+            gateway["tlsSecretName"] = new
+            served = self.render(role, {"gateway": gateway}, migration=True)
+            changed = [key for key in issuing if issuing[key] != served[key]]
+            self.assertEqual(changed, [("Gateway", role)])
+            gateway["certificate"]["secretName"] = role + "-tls"
+            self.render(role, {"gateway": gateway}, "Ingress-owned", migration=True)
+
+    def test_new_issuer_selects_the_two_http_listeners(self):
+        values = {"gateway": {"enabled": True}, "issuer": {"enabled": True,
+                  "server": "https://acme.example.test/dir", "caBundle": "test-root"}}
+        docs = self.render("api", values, migration=True)
+        acme = docs["ClusterIssuer", "kernelci-envoy-issuer"]["spec"]["acme"]
+        self.assertEqual(base64.b64decode(acme["caBundle"]), b"test-root")
+        for solver, role in zip(acme["solvers"], ("api", "pipeline"), strict=True):
+            parent, = solver["http01"]["gatewayHTTPRoute"]["parentRefs"]
+            self.assertEqual(parent["name"], role)
+            self.assertEqual(parent["namespace"], "kernelci-" + role)
+            self.assertEqual(parent["sectionName"], "http")
+        values["issuer"]["name"] = "all-issuer"
+        self.render("api", values, "nginx ClusterIssuer", migration=True)
 
     def test_gateway_requires_hostnames(self):
         for chart in ("api", "pipeline"):

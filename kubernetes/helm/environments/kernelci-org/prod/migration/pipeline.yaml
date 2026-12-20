@@ -1,5 +1,6 @@
 # Input to plan-adoption.py. Drain and stop workers before first install.
 # Keep the callback reachable and preserve the legacy config file layout.
+migrationMode: true
 pipelineConfig:
   existingConfigMap: pipeline-configmap
   mountAtWorkdir: false
@@ -43,5 +44,17 @@ components:
     replicas: 0
 gateway:
   enabled: false
+  # Preview over the cluster network before assigning a separate public IP.
+  serviceType: ClusterIP
+  serviceAnnotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "false"
+    service.beta.kubernetes.io/azure-load-balancer-resource-group: kernelci-api-1_group
+  http1Only: true
+  redirectStatusCode: 308
+  replicas: 2
+  clusterIssuer: kernelci-envoy-issuer
+  tlsSecretName: pipeline-tls
   certificate:
     create: false
+    name: pipeline-envoy-tls
+    secretName: pipeline-envoy-tls
