@@ -14,6 +14,8 @@ readinessPath: /latest/
 issuer:
   enabled: false
   name: kernelci-envoy-issuer
+  # Select a directory explicitly when enabling the new issuer.
+  server: ""
   privateKeySecretName: letsencrypt-envoy-account
 gateway:
   enabled: false
