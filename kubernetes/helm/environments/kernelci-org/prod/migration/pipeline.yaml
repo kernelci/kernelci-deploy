@@ -1,0 +1,47 @@
+# Input to plan-adoption.py. Drain and stop workers before first install.
+# Keep the callback reachable and preserve the legacy config file layout.
+pipelineConfig:
+  existingConfigMap: pipeline-configmap
+  mountAtWorkdir: false
+environment:
+  existingConfigMap: kernelci-pipeline-env
+waitForApi:
+  url: https://kernelci-api.westus3.cloudapp.azure.com/
+lavaCallback:
+  enabled: true
+  replicas: 1
+  readinessPath: /
+components:
+  monitor:
+    enabled: true
+    replicas: 0
+  closing:
+    containerName: timeout
+    replicas: 0
+  holdoff:
+    containerName: timeout
+    replicas: 0
+  timeout:
+    replicas: 0
+  pipeline-kcidb:
+    replicas: 0
+  scheduler-k8s:
+    containerName: scheduler
+    replicas: 0
+  scheduler-shell:
+    containerName: scheduler
+    waitForApi: false
+    replicas: 0
+  scheduler-lava:
+    containerName: scheduler
+    replicas: 0
+  tarball:
+    replicas: 0
+    resources:
+      limits: {cpu: "2", memory: 8Gi}
+  trigger:
+    replicas: 0
+gateway:
+  enabled: false
+  certificate:
+    create: false

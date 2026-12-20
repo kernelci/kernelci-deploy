@@ -1,0 +1,18 @@
+# Input to plan-adoption.py, which supplies the deployed image digests.
+# Keep the current Ingress, issuer, configuration and stores external.
+mongo:
+  enabled: false
+redis:
+  enabled: false
+config:
+  existingConfigMap: kernelci-api-config
+  redisHost: redis.kernelci-api.svc.cluster.local
+waitForMongo:
+  host: mongo.kernelci-api.svc.cluster.local
+readinessPath: /latest/
+issuer:
+  enabled: false
+gateway:
+  enabled: false
+  certificate:
+    create: false

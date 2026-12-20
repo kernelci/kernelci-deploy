@@ -1,3 +1,4 @@
+{{- if not .Values.config.existingConfigMap }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -13,4 +14,4 @@ data:
   email_sender: {{ required "config.emailSender is required" .Values.config.emailSender | quote }}
   smtp_host: {{ .Values.config.smtpHost | quote }}
   smtp_port: {{ .Values.config.smtpPort | quote }}
-
+{{- end }}

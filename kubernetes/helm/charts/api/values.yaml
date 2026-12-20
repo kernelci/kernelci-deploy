@@ -1,4 +1,8 @@
+# Set by plan_adoption.py during the phased handover.
+migrationMode: false
+
 replicaCount: 1
+readinessPath: ""
 
 image:
   repository: kernelci/kernelci
@@ -12,6 +16,8 @@ waitForMongo:
   port: 27017
 
 config:
+  # Reference an existing map without recording its data in Helm.
+  existingConfigMap: ""
   mongoService: ""
   # Optional key in existingSecret for a credential-bearing external URI.
   mongoServiceSecretKey: ""

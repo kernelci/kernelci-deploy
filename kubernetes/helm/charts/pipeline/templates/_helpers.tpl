@@ -7,3 +7,20 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 {{- default "pipeline-configmap" .Values.pipelineConfig.existingConfigMap -}}
 {{- end }}
 
+{{- define "kernelci-pipeline.configMounts" -}}
+- {name: config-volume, mountPath: /config}
+{{- if dig "mountAtWorkdir" true .Values.pipelineConfig }}
+- {name: config-volume, mountPath: /home/kernelci/config}
+{{- end }}
+{{- end }}
+
+{{- define "kernelci-pipeline.waitForApi" -}}
+- name: wait-for-api
+  image: {{ .Values.waitForApi.image | quote }}
+  command:
+    - sh
+    - -c
+    - 'until curl --fail --silent --output /dev/null -- "$1"; do echo "Waiting for API endpoint..."; sleep 5; done'
+    - wait-for-api
+    - {{ required "waitForApi.url is required" .Values.waitForApi.url | quote }}
+{{- end }}
