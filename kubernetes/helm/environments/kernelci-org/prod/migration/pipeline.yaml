@@ -1,4 +1,4 @@
-# Input to plan-adoption.py. Drain and stop workers before first install.
+# Input to plan_adoption.py. Drain and stop workers before first install.
 # Keep the callback reachable and preserve the legacy config file layout.
 migrationMode: true
 pipelineConfig:

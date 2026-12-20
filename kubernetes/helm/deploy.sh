@@ -234,7 +234,8 @@ install_cluster_services() {
         helm repo add jetstack https://charts.jetstack.io >/dev/null
         helm repo update jetstack >/dev/null
         helm upgrade --install cert-manager jetstack/cert-manager --kube-context "${CONTEXT}" \
-            --namespace cert-manager --create-namespace --set crds.enabled=true \
+            --namespace "${CERT_MANAGER_NAMESPACE}" --version "${CERT_MANAGER_VERSION}" \
+            --create-namespace --reuse-values --set crds.enabled=true --set crds.keep=true \
             --set config.gatewayAPI.enabled=true --wait --timeout 10m
     fi
 }
@@ -378,17 +379,13 @@ deploy_pipeline_config() {
         --reuse-values "${pipeline_file_args[@]}" --wait --timeout 10m
 }
 
-save_image_values() (
-    # Stage both files before replacing either, so YAML errors leave them intact.
-    local values_dir="${SCRIPT_DIR}/environments/${DEPLOYMENT}/${ENVIRONMENT}"
-    local work_dir component pipeline_expression
-    export UPDATE_IMAGE_REPOSITORY="$1"
+stage_image_values() (
+    local work_dir="$1" component pipeline_expression
+    export UPDATE_IMAGE_REPOSITORY="$2"
     export API_IMAGE_DIGEST PIPELINE_IMAGE_DIGEST LAVA_CALLBACK_IMAGE_DIGEST
-    shift
-    work_dir="$(mktemp -d "${values_dir}/.image-pins.XXXXXX")"
-    trap 'rm -rf -- "${work_dir}"' EXIT
-    cp -p "${values_dir}/api-values.yaml" "${work_dir}/api-values.yaml"
-    cp -p "${values_dir}/pipeline-values.yaml" "${work_dir}/pipeline-values.yaml"
+    shift 2
+    cp -p "$API_VALUES_FILE" "${work_dir}/api-values.yaml"
+    cp -p "$PIPELINE_VALUES_FILE" "${work_dir}/pipeline-values.yaml"
 
     yq eval -i '
         .image.repository = strenv(UPDATE_IMAGE_REPOSITORY) |
@@ -406,13 +403,9 @@ save_image_values() (
         pipeline_expression+=" | .components.\"${component}\".image.tag = (\"pipeline@\" + strenv(PIPELINE_IMAGE_DIGEST))"
     done
     yq eval -i "${pipeline_expression}" "${work_dir}/pipeline-values.yaml"
-
-    mv -f -- "${work_dir}/api-values.yaml" "${values_dir}/api-values.yaml"
-    mv -f -- "${work_dir}/pipeline-values.yaml" "${values_dir}/pipeline-values.yaml"
-    echo "[UPDATE] Saved image pins in ${values_dir}/{api,pipeline}-values.yaml"
 )
 
-update_releases() {
+update_releases() (
     # Update existing releases only: retain their config, Secrets and networking.
     local config_dir="${1:-}"
     local repository="${UPDATE_IMAGE_REPOSITORY:-${IMAGE_PREFIX}kernelci}"
@@ -445,7 +438,12 @@ if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 0:
 print(replicas)
 ')"
 
-    save_image_values "${repository}" "${pipeline_components[@]}"
+    # Validate both local edits up front. Publish only after both releases
+    # and the final trigger restore succeed.
+    local work_dir
+    work_dir="$(mktemp -d "${VALUES_DIR}/.image-pins.XXXXXX")"
+    trap 'rm -rf -- "${work_dir}"' EXIT
+    stage_image_values "$work_dir" "${repository}" "${pipeline_components[@]}"
 
     echo "[UPDATE] Updating API in ${CONTEXT}/${NS_API}"
     helm upgrade kernelci-api "${SCRIPT_DIR}/charts/api" \
@@ -478,7 +476,11 @@ print(replicas)
         --kube-context "${CONTEXT}" --namespace "${NS_PIPELINE}" --reuse-values \
         --set "components.trigger.replicas=${trigger_replicas}" --set updateTriggerReplicas=null \
         --wait --timeout "${timeout}"
-}
+
+    mv -f -- "${work_dir}/api-values.yaml" "$API_VALUES_FILE"
+    mv -f -- "${work_dir}/pipeline-values.yaml" "$PIPELINE_VALUES_FILE"
+    echo "[UPDATE] Saved image pins in ${VALUES_DIR}/{api,pipeline}-values.yaml"
+)
 
 update_pipeline_environment() {
     helm upgrade kernelci-pipeline "${SCRIPT_DIR}/charts/pipeline" \
@@ -555,6 +557,13 @@ require_command kubectl
 require_command helm
 check_context
 check_deployment_files
+
+case "${1:-usage}" in
+    full|apply|update|token|pipeline-credentials|config|pipeline-configmap|cert)
+        check_application_owner "$NS_API" kernelci-api api
+        check_application_owner "$NS_PIPELINE" kernelci-pipeline lava-callback
+        ;;
+esac
 
 case "${1:-usage}" in
     show-deployments)

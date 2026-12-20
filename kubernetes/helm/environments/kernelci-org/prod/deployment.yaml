@@ -11,17 +11,20 @@ azure:
 
 envoyGateway:
   chart: oci://docker.io/envoyproxy/gateway-helm
-  version: v1.9.2
+  version: v1.9.5
   namespace: envoy-gateway-system
   values:
     deployment:
       envoyGateway:
         image:
           repository: docker.io/envoyproxy/gateway
-          tag: "v1.9.2"
+          tag: "v1.9.5"
 
 certManager:
-  install: true
+  # Upgrade the existing release in a separate window after Gateway API CRDs.
+  install: false
+  namespace: default
+  version: v1.21.4
 
 sources:
   core:

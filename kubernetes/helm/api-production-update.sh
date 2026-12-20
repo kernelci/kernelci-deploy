@@ -19,7 +19,7 @@ With workflow, skip builds and use the already published images.
 Both modes fetch fresh Pipeline configuration and update the existing Helm releases
 through deploy.sh update. Settings come from the selected environment's deployment.yaml.
 Requires Git, Docker, kubectl, Helm, Python 3, and Mike Farah yq v4.
-Initial deployment must already have been performed with deploy.sh full.
+Both releases must be ready and outside phased migration.
 EOF
 }
 
@@ -38,6 +38,8 @@ done
 
 # Validate the target before building or pushing anything.
 bash "${SCRIPT_DIR}/deploy.sh" show-deployments
+check_application_owner "$NS_API" kernelci-api api
+check_application_owner "$NS_PIPELINE" kernelci-pipeline lava-callback
 helm status kernelci-api --kube-context "${CONTEXT}" -n "${NS_API}" >/dev/null
 helm status kernelci-pipeline --kube-context "${CONTEXT}" -n "${NS_PIPELINE}" >/dev/null
 
