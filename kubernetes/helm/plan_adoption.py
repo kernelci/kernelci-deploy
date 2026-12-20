@@ -110,9 +110,14 @@ def render(role, values):
 def check_runtime(name, before, after):
     """Compare the workload contract, ignoring API defaults and list ordering."""
     check(before["selector"] == after["selector"], f"{name} selector changed")
+    check(before.get("strategy", {}).get("type", "RollingUpdate")
+          == after.get("strategy", {}).get("type", "RollingUpdate"), f"{name} rollout strategy changed")
     old, new = [s["template"]["spec"] for s in (before, after)]
+    check((old.get("securityContext") or {}) == (new.get("securityContext") or {}),
+          f"{name} pod security context changed")
     for field in ("serviceAccountName", "nodeSelector", "affinity", "tolerations",
-                  "automountServiceAccountToken", "imagePullSecrets"):
+                  "automountServiceAccountToken", "imagePullSecrets", "hostNetwork",
+                  "priorityClassName", "topologySpreadConstraints"):
         check(old.get(field) == new.get(field), f"{name} {field} changed")
     volumes = named(deepcopy(old.get("volumes", [])))
     for volume in volumes.values():
@@ -123,9 +128,12 @@ def check_runtime(name, before, after):
     for field in ("initContainers", "containers"):
         left, right = named(old.get(field, [])), named(new.get(field, []))
         check(left.keys() == right.keys(), f"{name} container names changed")
+        if field == "initContainers":
+            check(list(left) == list(right), f"{name} init container order changed")
         for key in left:
             a, b = left[key], right[key]
-            for attr in ("command", "args", "resources", "workingDir", "securityContext"):
+            for attr in ("command", "args", "resources", "workingDir", "securityContext",
+                         "lifecycle", "startupProbe"):
                 if key == "wait-for-api" and attr == "command":
                     # Preserve the URL while replacing the old curl --insecure loop.
                     url = b[attr][-1]
@@ -159,6 +167,7 @@ def plan(role, objects):
     ingress = index["Ingress", role + "-ingress"]["spec"]
     ports = service["spec"]["ports"]
     check(service["spec"]["type"] == "ClusterIP" and len(ports) == 1
+          and service["spec"].get("clusterIP") != "None" and ports[0].get("protocol", "TCP") == "TCP"
           and ports[0]["port"] == 80 and ports[0]["targetPort"] == 8000
           and service["spec"]["selector"] == {"app": backend}, "Unexpected backend Service")
     check(ingress["ingressClassName"] == "ingressclass-" + role and ingress["rules"]
@@ -175,7 +184,8 @@ def plan(role, objects):
           "Gateway hostnames or TLS reference differ from nginx")
     check(any(o["kind"] == "EndpointSlice"
               and o["metadata"]["labels"].get("kubernetes.io/service-name") == backend
-              and any(p["port"] == 8000 for p in o.get("ports") or [])
+              and any(p["port"] == 8000 and p.get("protocol", "TCP") == "TCP"
+                      for p in o.get("ports") or [])
               and any(e["conditions"].get("ready") for e in o.get("endpoints") or [])
               for o in objects), "No ready backend on port 8000")
     pods = [o for o in objects if o["kind"] == "Pod"]

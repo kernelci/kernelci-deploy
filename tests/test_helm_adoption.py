@@ -154,7 +154,7 @@ class AdoptionTests(unittest.TestCase):
     def test_refuse_unsafe_adoption(self):
         original = legacy("api")
         for change in ("ownership", "selector", "stale", "digest", "args", "credential",
-                       "new_worker", "port", "tls", "endpoints"):
+                       "new_worker", "port", "tls", "endpoints", "order", "strategy", "protocol"):
             with self.subTest(change=change):
                 objects = deepcopy(original)
                 by_kind = {d["kind"]: d for d in objects if "spec" in d or d["kind"] != "Deployment"}
@@ -177,6 +177,12 @@ class AdoptionTests(unittest.TestCase):
                                     "metadata": {"namespace": "kernelci-api", "name": "other"}})
                 elif change == "port":
                     by_kind["Service"]["spec"]["ports"][0]["port"] = 81
+                elif change == "protocol":
+                    by_kind["Service"]["spec"]["ports"][0]["protocol"] = "UDP"
+                elif change == "order":
+                    dep["spec"]["template"]["spec"]["initContainers"].reverse()
+                elif change == "strategy":
+                    dep["spec"]["strategy"] = {"type": "Recreate"}
                 elif change == "tls":
                     by_kind["Ingress"]["spec"]["tls"][0]["secretName"] = "other"
                 elif change == "endpoints":

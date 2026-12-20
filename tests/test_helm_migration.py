@@ -151,6 +151,7 @@ class HelmMigrationTests(unittest.TestCase):
             self.render(role, {"gateway": gateway}, "Ingress-owned", migration=True)
 
     def test_new_issuer_selects_the_two_http_listeners(self):
+        self.render("api", {"issuer": {"enabled": True}}, "issuer.server", migration=True)
         values = {"gateway": {"enabled": True}, "issuer": {"enabled": True,
                   "server": "https://acme.example.test/dir", "caBundle": "test-root"}}
         docs = self.render("api", values, migration=True)

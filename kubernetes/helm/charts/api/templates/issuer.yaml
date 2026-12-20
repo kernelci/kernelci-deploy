@@ -1,5 +1,5 @@
 {{- if .Values.issuer.enabled }}
-{{- if and .Values.migrationMode (eq .Values.issuer.name "all-issuer") }}
+{{- if and .Values.migrationMode (or (eq .Values.issuer.name "all-issuer") (eq .Values.issuer.privateKeySecretName "letsencrypt-account")) }}
 {{- fail "Do not adopt the nginx ClusterIssuer during migration" }}
 {{- end }}
 apiVersion: cert-manager.io/v1
@@ -10,7 +10,7 @@ metadata:
     {{- include "kernelci-api.labels" . | nindent 4 }}
 spec:
   acme:
-    server: {{ .Values.issuer.server | quote }}
+    server: {{ required "issuer.server is required when enabling the issuer" .Values.issuer.server | quote }}
     email: {{ .Values.issuer.email | quote }}
     {{- with .Values.issuer.caBundle }}
     caBundle: {{ . | b64enc | quote }}
