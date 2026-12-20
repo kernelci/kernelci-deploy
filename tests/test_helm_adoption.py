@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -126,6 +127,29 @@ class AdoptionTests(unittest.TestCase):
                                                       "key": "KCIDB_REST"}})
             if name == "tarball":
                 self.assertEqual(main["resources"]["limits"], {"cpu": "2", "memory": "8Gi"})
+
+    def test_transfer_exact_configuration_to_a_different_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"tree.yaml": "trees: {}\n\n", "logger.conf": "log\r\n",
+                     "kernelci.toml": "# public defaults", "runtime/job.jinja2": "{{ lab }}"}
+            (root / "runtime").mkdir()
+            for name, content in files.items():
+                (root / name).write_bytes(content.encode())
+            current = {"data": {Path(p).name: v for p, v in files.items()}}
+            values = planner.plan_config(root, current)
+            self.assertEqual(set(values), {"pipelineConfig"})
+            config = values["pipelineConfig"]
+            self.assertEqual(config["existingConfigMap"], "")
+            self.assertNotEqual(config["managedConfigMap"], "pipeline-configmap")
+            self.assertEqual({f["name"]: f["content"] for f in config["files"]}, current["data"])
+            for invalid in ({"data": {}}, {"data": {**current["data"], "logger.conf": "log\n"}},
+                            {**current, "binaryData": {"binary": "AA=="}}):
+                with self.assertRaises(ValueError):
+                    planner.plan_config(root, invalid)
+            (root / "runtime" / "tree.yaml").write_text("duplicate")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                planner.plan_config(root, current)
 
     def test_refuse_unsafe_adoption(self):
         original = legacy("api")

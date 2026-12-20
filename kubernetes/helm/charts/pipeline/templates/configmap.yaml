@@ -2,16 +2,24 @@
 {{- if or (not (kindIs "slice" .Values.pipelineConfig.files)) (empty .Values.pipelineConfig.files) }}
 {{- fail "provide a non-empty pipelineConfig.files list or set pipelineConfig.existingConfigMap" }}
 {{- end }}
+{{- $name := include "kernelci-pipeline.configMapName" . }}
+{{- if and .Values.migrationMode (eq $name "pipeline-configmap") }}
+{{- fail "Use a distinct pipelineConfig.managedConfigMap to retain the legacy map" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: pipeline-configmap
+  name: {{ $name | quote }}
   labels:
     {{- include "kernelci-pipeline.labels" . | nindent 4 }}
 data:
+  {{- $names := dict }}
   {{- range .Values.pipelineConfig.files }}
-  {{ .name }}: |
-    {{- .content | nindent 4 }}
+  {{- if or (not (kindIs "string" .name)) (not (regexMatch "^[a-zA-Z0-9._-]+$" .name)) (hasKey $names .name) (not (kindIs "string" .content)) }}
+  {{- fail "pipelineConfig.files requires unique ConfigMap keys with text content" }}
+  {{- end }}
+  {{- $_ := set $names .name true }}
+  {{ .name | quote }}: {{ .content | mustToJson }}
   {{- end }}
 {{- end }}
 {{- if not .Values.environment.existingConfigMap }}

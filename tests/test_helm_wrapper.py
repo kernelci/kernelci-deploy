@@ -91,6 +91,31 @@ esac
                 self.assertEqual(before, {p: p.read_bytes() for p in before})
                 self.assertEqual(list(self.values.glob(".image-pins.*")), [])
 
+    def test_runtime_files_require_explicit_selection(self):
+        files = ["test.yaml", "runtime/job.jinja2", "logger.conf", "kernelci.toml"]
+        (self.config / "runtime").mkdir()
+        for name in files[1:]:
+            (self.config / name).write_text("public test settings")
+        path = self.values / "deployment.yaml"
+        cfg = yaml.safe_load(path.read_text())
+        for selection in ("all", files, ["kernelci-secrets.toml"]):
+            cfg["pipelineConfig"]["include"][0]["files"] = selection
+            path.write_text(yaml.safe_dump(cfg))
+            self.calls.write_text("")
+            result = self.invoke("config")
+            if selection == files:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("runtime/job.jinja2", self.calls.read_text())
+                self.assertIn("kernelci.toml", self.calls.read_text())
+            elif selection == "all":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("runtime/job.jinja2", self.calls.read_text())
+                self.assertNotIn("kernelci.toml", self.calls.read_text())
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unsupported Pipeline configuration", result.stderr)
+                self.assertEqual(self.calls.read_text(), "")
+
     def test_success_stores_images_after_trigger_restore(self):
         result = self.invoke("update")
         self.assertEqual(result.returncode, 0, result.stderr)

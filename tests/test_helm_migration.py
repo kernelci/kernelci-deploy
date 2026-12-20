@@ -176,6 +176,22 @@ class HelmMigrationTests(unittest.TestCase):
     def test_pipeline_requires_files_or_external_map(self):
         self.render("pipeline", {}, error="pipelineConfig.files")
 
+    def test_migrating_config_uses_a_separate_map_on_every_consumer(self):
+        config = {"files": [{"name": "file.yaml", "content": "jobs: {}"}],
+                  "existingConfigMap": ""}
+        values = {"pipelineConfig": config}
+        self.render("pipeline", values, error="distinct", migration=True)
+        config["managedConfigMap"] = "custom-helm-map"
+        docs = self.render("pipeline", values, migration=True)
+        self.assertEqual(docs["ConfigMap", "custom-helm-map"]["data"], {"file.yaml": "jobs: {}"})
+        self.assertNotIn(("ConfigMap", "pipeline-configmap"), docs)
+        for name in WORKERS | {"lava-callback"}:
+            pod = docs["Deployment", name]["spec"]["template"]["spec"]
+            self.assertIn({"name": "config-volume", "configMap": {"name": "custom-helm-map"}},
+                          pod["volumes"])
+        config["files"].append({"name": "file.yaml", "content": "duplicate"})
+        self.render("pipeline", values, error="unique ConfigMap keys", migration=True)
+
     def test_callback_can_be_disabled_only_without_its_gateway(self):
         values = {
             "pipelineConfig": {"existingConfigMap": EXTERNAL},

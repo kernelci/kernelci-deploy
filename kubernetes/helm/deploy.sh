@@ -338,11 +338,11 @@ build_pipeline_file_args() {
                     ;;
             esac
             case "${entry}" in
-                *.yaml|*.yml) ;;
-                *) echo "Pipeline config file must be YAML: ${entry}" >&2; return 1 ;;
+                *.yaml|*.yml|runtime/*.jinja2|logger.conf|kernelci.toml) ;;
+                *) echo "Unsupported Pipeline configuration file: ${entry}" >&2; return 1 ;;
             esac
             config_file="${config_dir}/${entry}"
-            [[ -f "${config_file}" && -r "${config_file}" ]] || {
+            [[ -f "${config_file}" && -r "${config_file}" && ! -L "${config_file}" ]] || {
                 echo "Pipeline config file not found or unreadable: ${config_file} (listed in ${DEPLOYMENT_FILE})" >&2
                 return 1
             }
@@ -368,7 +368,7 @@ build_pipeline_file_args() {
         pipeline_file_args+=(--set-file "pipelineConfig.files[${index}].content=${config_file//,/\\,}")
         index=$((index + 1))
     done
-    (( index > 0 )) || { echo 'No YAML configuration files selected' >&2; return 1; }
+    (( index > 0 )) || { echo 'No configuration files selected' >&2; return 1; }
 }
 
 deploy_pipeline_config() {
