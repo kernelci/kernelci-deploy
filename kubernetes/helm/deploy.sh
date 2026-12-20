@@ -419,7 +419,7 @@ update_releases() {
     local timeout="${UPDATE_TIMEOUT:-10m}"
     local digest component trigger_replicas
     local pipeline_file_args=() image_args=()
-    local pipeline_components=(timeout closing holdoff scheduler-k8s scheduler-shell scheduler-lava tarball trigger pipeline-kcidb)
+    local pipeline_components=(timeout closing holdoff scheduler-k8s scheduler-shell scheduler-lava tarball trigger monitor pipeline-kcidb)
     require_command python3
     require_command yq
     [[ "$(yq --version)" == *'version v4.'* ]] || { echo "Mike Farah yq v4 is required" >&2; return 1; }

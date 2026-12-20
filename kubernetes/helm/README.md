@@ -27,7 +27,7 @@ scripts with Bash rather than sourcing them into your shell.
 Both charts keep each workload in a named template. The API uses `api.yaml`
 and `redis.yaml`, plus optional `mongo.yaml`; Pipeline uses `timeout.yaml`, `closing.yaml`,
 `holdoff.yaml`, `scheduler-k8s.yaml`, `scheduler-shell.yaml`,
-`scheduler-lava.yaml`, `tarball.yaml`, `trigger.yaml`,
+`scheduler-lava.yaml`, `tarball.yaml`, `trigger.yaml`, optional `monitor.yaml`,
 `pipeline-kcidb.yaml`, and `lava-callback.yaml`. A workload's Service,
 where needed, stays in the same file. ConfigMaps, Gateways, and the optional
 issuer have separate templates. Helpers contain labels and ConfigMap naming.
@@ -61,6 +61,34 @@ Set the LAVA instance and callback URL under
 `environment.instance` and `environment.callbackUrl` keys are not used by these
 templates. Callback URLs inside selected Pipeline configuration files must also
 be correct for the target environment; the wrapper uploads their contents unchanged.
+
+### Pipeline monitor
+
+The monitor listens for node events and emits telemetry. It is disabled by
+default so existing installations can keep managing it separately. To include
+it in the Pipeline release, set the following in `pipeline-values.yaml`.
+
+```yaml
+components:
+  monitor:
+    enabled: true
+    image:
+      tag: "pipeline@sha256:<digest>"
+```
+
+Replace the placeholder with the reviewed Pipeline digest. If a standalone
+`Deployment/monitor` exists, check its live image and arrange ownership
+transfer before enabling it. The default is one replica. Like the standalone
+Deployment, a rolling update may briefly run two subscribers and duplicate
+telemetry. Set `components.monitor.replicas: 0` to pause a Helm-managed
+monitor. Disabling it removes the Deployment from the release.
+
+For the first upgrade from a chart without monitor defaults, merge the new
+chart defaults with the existing release overrides and the settings above
+(`--reset-then-reuse-values -f <monitor-values.yaml>`). Using only
+`--reuse-values` can leave out the new command and image defaults.
+`deploy.sh update` refreshes the monitor image alongside the other Pipeline
+images and leaves its enablement unchanged.
 
 ### Component images
 

@@ -31,6 +31,9 @@ components:
   trigger:
     image:
       tag: "pipeline@sha256:bb01424c4dedcd2ffa87cef225b09116cf874bc2b91fc63ed6d993d6fc5c43cb"
+  monitor:
+    image:
+      tag: "pipeline@sha256:bb01424c4dedcd2ffa87cef225b09116cf874bc2b91fc63ed6d993d6fc5c43cb"
   pipeline-kcidb:
     image:
       tag: "pipeline@sha256:0c4a5ca55a7de6788dda0ac869210f8adfc169f1a0509b4c8e44335ac71488e2"
