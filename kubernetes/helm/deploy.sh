@@ -233,10 +233,14 @@ install_cluster_services() {
     if [[ "${INSTALL_CERT_MANAGER}" == true ]]; then
         helm repo add jetstack https://charts.jetstack.io >/dev/null
         helm repo update jetstack >/dev/null
+        # With an existing config file, changing gatewayAPI only updates a
+        # ConfigMap. Change the controller pod template on first enablement.
         helm upgrade --install cert-manager jetstack/cert-manager --kube-context "${CONTEXT}" \
             --namespace "${CERT_MANAGER_NAMESPACE}" --version "${CERT_MANAGER_VERSION}" \
             --create-namespace --reuse-values --set crds.enabled=true --set crds.keep=true \
-            --set config.gatewayAPI.enabled=true --wait --timeout 10m
+            --set config.gatewayAPI.enabled=true \
+            --set-string 'podAnnotations.kernelci\.org/gateway-api-enabled=true' \
+            --wait --timeout 10m
     fi
 }
 
