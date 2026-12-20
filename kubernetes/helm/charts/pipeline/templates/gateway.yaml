@@ -1,8 +1,15 @@
 {{- if .Values.gateway.enabled }}
-{{- if not (kindIs "slice" .Values.gateway.hostnames) }}
+{{- if or (not (kindIs "slice" .Values.gateway.hostnames)) (empty .Values.gateway.hostnames) }}
 {{- fail "gateway.hostnames must be a non-empty list of DNS hostnames" }}
 {{- end }}
-{{- $hostnames := required "gateway.hostnames must contain at least one DNS hostname" .Values.gateway.hostnames }}
+{{- range .Values.gateway.hostnames }}
+{{- if or (not (kindIs "string" .)) (empty (trim .)) }}
+{{- fail "gateway.hostnames entries must be non-empty strings" }}
+{{- end }}
+{{- end }}
+{{- if not .Values.lavaCallback.enabled }}
+{{- fail "gateway.enabled requires lavaCallback.enabled to provide the lava-callback Service" }}
+{{- end }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:

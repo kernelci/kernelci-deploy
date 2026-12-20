@@ -30,10 +30,12 @@ class PipelineMonitorTests(unittest.TestCase):
     def test_monitor_is_opt_in_even_with_image_pins(self):
         for args in ([], ["-f", str(PROD)], ["--set", "components.monitor=null"]):
             with self.subTest(args=args):
-                self.assertNotIn(("Deployment", "monitor"), self.render(*args))
+                self.assertNotIn(("Deployment", "monitor"), self.render(*args,
+                    "--set", "pipelineConfig.existingConfigMap=external"))
 
     def test_quoted_false_cannot_enable_the_monitor(self):
-        result = self.template("--set-string", "components.monitor.enabled=false")
+        result = self.template("--set", "pipelineConfig.existingConfigMap=external",
+                               "--set-string", "components.monitor.enabled=false")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("components.monitor.enabled must be a boolean", result.stderr)
 
