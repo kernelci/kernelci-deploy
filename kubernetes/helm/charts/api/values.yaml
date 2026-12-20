@@ -66,6 +66,10 @@ service:
 gateway:
   enabled: true
   gatewayClassName: kernelci-envoy
+  serviceType: LoadBalancer
+  replicas: 1
+  http1Only: false
+  redirectStatusCode: 301
   hostnames:
     - kernelci-api.westus3.cloudapp.azure.com
     - api.kernelci.org
@@ -73,6 +77,9 @@ gateway:
   tlsSecretName: api-tls
   certificate:
     create: true
+    # Issue to a separate Secret before changing the HTTPS listener.
+    name: ""
+    secretName: ""
   maxRequestBytes: 32Mi
   compression: true
   serviceAnnotations:
@@ -84,6 +91,8 @@ issuer:
   server: https://acme-v02.api.letsencrypt.org/directory
   email: nuclearcat-kci@nuclearcat.com
   privateKeySecretName: letsencrypt-account
+  # Optional PEM trust bundle for an isolated ACME server.
+  caBundle: ""
   apiGatewayName: api
   apiGatewayNamespace: kernelci-api
   pipelineGatewayName: pipeline

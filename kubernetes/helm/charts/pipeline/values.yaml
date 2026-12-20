@@ -134,12 +134,19 @@ lavaCallback:
 gateway:
   enabled: true
   gatewayClassName: kernelci-envoy
+  serviceType: LoadBalancer
+  replicas: 1
+  http1Only: false
+  redirectStatusCode: 301
   hostnames:
     - kernelci-pipeline.westus3.cloudapp.azure.com
   clusterIssuer: all-issuer
   tlsSecretName: pipeline-tls
   certificate:
     create: true
+    # Issue to a separate Secret before changing the HTTPS listener.
+    name: ""
+    secretName: ""
   maxRequestBytes: 128Mi
   compression: false
   serviceAnnotations:

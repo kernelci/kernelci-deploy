@@ -7,6 +7,15 @@
 {{- fail "gateway.hostnames entries must be non-empty strings" }}
 {{- end }}
 {{- end }}
+{{- $serviceType := default "LoadBalancer" .Values.gateway.serviceType }}
+{{- if not (has $serviceType (list "ClusterIP" "LoadBalancer")) }}
+{{- fail "gateway.serviceType must be ClusterIP or LoadBalancer" }}
+{{- end }}
+{{- if and .Values.migrationMode (eq $serviceType "LoadBalancer") }}
+{{- if not (index .Values.gateway.serviceAnnotations "service.beta.kubernetes.io/azure-pip-name") }}
+{{- fail "AKS migration requires an explicit azure-pip-name before exposing the Gateway" }}
+{{- end }}
+{{- end }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
@@ -16,15 +25,17 @@ spec:
     type: Kubernetes
     kubernetes:
       envoyDeployment:
-        replicas: 1
+        replicas: {{ default 1 .Values.gateway.replicas }}
         pod:
           nodeSelector:
             kubernetes.io/os: linux
       envoyService:
-        type: LoadBalancer
+        type: {{ $serviceType }}
+        {{- if eq $serviceType "LoadBalancer" }}
         externalTrafficPolicy: Local
         annotations:
           {{- toYaml .Values.gateway.serviceAnnotations | nindent 10 }}
+        {{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -57,6 +68,21 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+{{- if .Values.gateway.http1Only }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: api-https
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: api
+      sectionName: https
+  tls:
+    alpnProtocols: ["http/1.1"]
+{{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -124,7 +150,7 @@ spec:
         - type: RequestRedirect
           requestRedirect:
             scheme: https
-            statusCode: 301
+            statusCode: {{ default 301 .Values.gateway.redirectStatusCode }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -143,13 +169,18 @@ spec:
       gzip: {}
   {{- end }}
 {{- if .Values.gateway.certificate.create }}
+{{- $name := default "api-tls" .Values.gateway.certificate.name }}
+{{- $secret := default .Values.gateway.tlsSecretName .Values.gateway.certificate.secretName }}
+{{- if and .Values.migrationMode (or (eq $name "api-tls") (eq $secret "api-tls")) }}
+{{- fail "Keep the Ingress-owned Certificate and TLS Secret outside the Helm release" }}
+{{- end }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: api-tls
+  name: {{ $name }}
 spec:
-  secretName: {{ .Values.gateway.tlsSecretName }}
+  secretName: {{ $secret }}
   dnsNames: {{ .Values.gateway.hostnames | mustToJson }}
   issuerRef:
     name: {{ .Values.gateway.clusterIssuer }}

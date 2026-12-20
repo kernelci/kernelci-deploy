@@ -2,7 +2,7 @@
 """Prepare one private values file from a healthy, still-running legacy release.
 
 Read-only on Kubernetes. Never import ConfigMap or Secret data into Helm.
-Run this before draining the Pipeline. See MIGRATION.md for the order of changes.
+Run this before draining the Pipeline. See AKS-MIGRATION.md for the order of changes.
 """
 
 import argparse
@@ -190,7 +190,6 @@ def plan(role, objects):
         target["image"] = image_values(pins.pop(main["name"]))
         for key, pin in pins.items():
             check(initial.setdefault(key, pin) == pin, f"Inconsistent {key} images")
-    values["migrationMode"] = True
     if role == "api":
         check(initial["wait-for-mongo"] == initial["wait-for-redis"], "BusyBox digest mismatch")
         values["waitImage"] = initial["wait-for-mongo"]
