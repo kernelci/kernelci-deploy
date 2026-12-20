@@ -22,6 +22,8 @@ pipelineConfig:
   # packaged in the image on the first rollout.
   mountAtWorkdir: true
   existingConfigMap: ""
+  # Use a different name when retaining the unmanaged copy for rollback.
+  managedConfigMap: pipeline-configmap
   files: []
 
 environment:

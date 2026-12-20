@@ -4,7 +4,7 @@ app.kubernetes.io/part-of: kernelci
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 {{- end }}
 {{- define "kernelci-pipeline.configMapName" -}}
-{{- default "pipeline-configmap" .Values.pipelineConfig.existingConfigMap -}}
+{{- coalesce .Values.pipelineConfig.existingConfigMap .Values.pipelineConfig.managedConfigMap "pipeline-configmap" -}}
 {{- end }}
 
 {{- define "kernelci-pipeline.configMounts" -}}

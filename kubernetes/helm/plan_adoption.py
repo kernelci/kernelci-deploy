@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare one private values file from a healthy, still-running legacy release.
+"""Prepare private Helm values without modifying Kubernetes.
 
-Read-only on Kubernetes. Never import ConfigMap or Secret data into Helm.
-Run this before draining the Pipeline. See AKS-MIGRATION.md for the order of changes.
+Plan API and Pipeline from healthy legacy workloads before draining. The
+separate config step verifies reviewed files against the existing map.
+See AKS-MIGRATION.md for the order of changes.
 """
 
 import argparse
@@ -216,17 +217,52 @@ def plan(role, objects):
     return values
 
 
+def plan_config(directory, current):
+    """Only stage reviewed source files, after byte-for-byte comparison."""
+    check(directory.is_dir() and not current.get("binaryData"),
+          "Expected a config directory and a text-only ConfigMap")
+    files = {}
+    for path in sorted(directory.rglob("*")):
+        check(not path.is_symlink(), "Symlink in config source")
+        if path.is_dir():
+            continue
+        relative = path.relative_to(directory).as_posix()
+        check(path.is_file() and (path.suffix in (".yaml", ".yml")
+              or relative in ("kernelci.toml", "logger.conf")
+              or re.fullmatch(r"runtime/[^/]+\.jinja2", relative)),
+              "Unexpected file in config source")
+        check(path.name not in files, "Duplicate ConfigMap key")
+        files[path.name] = path.read_bytes().decode("utf-8")
+    check(files and current.get("data") == files,
+          "Source does not exactly match the external Pipeline ConfigMap")
+    config = {"existingConfigMap": "", "managedConfigMap": "kernelci-pipeline-config-helm",
+              "files": [{"name": key, "content": value} for key, value in files.items()]}
+    values = yaml.safe_load((PROFILES / "pipeline.yaml").read_text())
+    values["pipelineConfig"].update(config)
+    maps = [d for d in render("pipeline", values) if d["kind"] == "ConfigMap"]
+    check(len(maps) == 1 and maps[0]["metadata"]["name"] == config["managedConfigMap"]
+          and maps[0]["data"] == files, "Rendered configuration differs from source")
+    return {"pipelineConfig": config}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=BACKEND)
+    parser.add_argument("role", choices=[*BACKEND, "config"])
+    parser.add_argument("--config-dir", type=Path, help="Reviewed public Pipeline config source")
     parser.add_argument("--context", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    namespace = "kernelci-" + args.role
-    raw = command(["kubectl", "--context", args.context, "--namespace", namespace,
-                   "get", "deployments,services,ingresses.networking.k8s.io,pods,"
-                   "endpointslices.discovery.k8s.io", "-o", "json"])
-    values = plan(args.role, json.loads(raw)["items"])
+    if (args.role == "config") != bool(args.config_dir):
+        parser.error("--config-dir is required only for config")
+    namespace = "kernelci-" + ("pipeline" if args.role == "config" else args.role)
+    get = ["kubectl", "--context", args.context, "--namespace", namespace, "get"]
+    if args.role == "config":
+        raw = command([*get, "configmap", "pipeline-configmap", "-o", "json"])
+        values = plan_config(args.config_dir, json.loads(raw))
+    else:
+        raw = command([*get, "deployments,services,ingresses.networking.k8s.io,pods,"
+                      "endpointslices.discovery.k8s.io", "-o", "json"])
+        values = plan(args.role, json.loads(raw)["items"])
     os.umask(0o077)
     with args.output.open("x") as stream:
         yaml.safe_dump(values, stream, sort_keys=False)
