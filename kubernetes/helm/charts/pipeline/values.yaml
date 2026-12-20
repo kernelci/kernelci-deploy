@@ -101,6 +101,15 @@ components:
       pullPolicy: Always
     command: [./src/trigger.py, --settings=/secrets/kernelci.toml, --yaml-config=/config, run, "--trees=!kernelci", --name=trigger]
     resources: {requests: {memory: 128Mi, cpu: 500m}}
+  monitor:
+    # Opt in when this release should manage the node event subscriber.
+    enabled: false
+    image:
+      repository: kernelci/kernelci
+      tag: pipeline
+      pullPolicy: Always
+    command: [./src/monitor.py, --settings=/secrets/kernelci.toml, --yaml-config=/config, run]
+    resources: {requests: {memory: 128Mi, cpu: 500m}}
   pipeline-kcidb:
     image:
       repository: kernelci/kernelci
