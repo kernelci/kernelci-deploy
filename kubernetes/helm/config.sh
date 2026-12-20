@@ -14,6 +14,19 @@ clear_deployment_secrets() {
 
 config_error() { echo "Configuration error: $*" >&2; return 1; }
 
+# A reset-values upgrade here could replace the live configuration, start
+# workers or assign an IP that still serves nginx. Never bootstrap over an
+# unmanaged Deployment or a release still in phased migration.
+check_application_owner() {
+    local namespace="$1" release="$2" name="$3" state
+    state="$(kubectl --context "$CONTEXT" -n "$namespace" get deployment "$name" \
+        --ignore-not-found -o 'jsonpath={.metadata.name}|{.metadata.labels.app\.kubernetes\.io/managed-by}|{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.meta\.helm\.sh/release-namespace}|{.metadata.annotations.kernelci\.org/helm-migration}')" || return 1
+    case "$state" in
+        ""|"$name|Helm|$release|$namespace|") return 0 ;;
+        *) config_error "Review ownership or ongoing migration of $namespace/$name. See AKS-MIGRATION.md" ;;
+    esac
+}
+
 check_yaml_mapping() {
     [[ -f "$1" ]] || { config_error "File not found: $1"; return 1; }
     yq eval-all -e '[.] | ((length == 1) and ((.[0] | tag) == "!!map"))' "$1" >/dev/null || {
@@ -54,6 +67,8 @@ load_deployment_config() {
         "ENVOY_GATEWAY_VERSION": .envoyGateway.version,
         "ENVOY_GATEWAY_NAMESPACE": .envoyGateway.namespace,
         "INSTALL_CERT_MANAGER": .certManager.install,
+        "CERT_MANAGER_NAMESPACE": (.certManager.namespace // "cert-manager"),
+        "CERT_MANAGER_VERSION": (.certManager.version // "v1.21.4"),
         "CORE_REPO_URL": .sources.core.repository,
         "CORE_BRANCH": .sources.core.branch,
         "API_REPO_URL": .sources.api.repository,

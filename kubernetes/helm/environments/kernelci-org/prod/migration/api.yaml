@@ -1,4 +1,4 @@
-# Input to plan-adoption.py, which supplies the deployed image digests.
+# Input to plan_adoption.py, which supplies the deployed image digests.
 # Keep the current Ingress, issuer, configuration and stores external.
 migrationMode: true
 mongo:
