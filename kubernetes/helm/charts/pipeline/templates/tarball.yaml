@@ -1,4 +1,5 @@
 {{- $component := index .Values.components "tarball" }}
+{{- $ownership := (.Values.ownershipOnly | default dict).enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,8 +15,10 @@ spec:
   template:
     metadata:
       labels: {app: tarball}
+      {{- if not $ownership }}
       annotations:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
+      {{- end }}
     spec:
       initContainers:
         {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
@@ -44,12 +47,23 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: secrets, mountPath: /secrets}
-            {{- include "kernelci-pipeline.configMounts" . | nindent 12 }}
+            {{- if $ownership }}
             - {name: src, mountPath: /home/kernelci/pipeline/data/src}
+            {{- end }}
+            {{- include "kernelci-pipeline.configMounts" . | nindent 12 }}
+            {{- if not $ownership }}
+            - {name: src, mountPath: /home/kernelci/pipeline/data/src}
+            {{- end }}
       volumes:
         - name: secrets
           secret: {secretName: {{ .Values.secrets.pipeline }}}
-        - name: config-volume
-          configMap: {name: {{ include "kernelci-pipeline.configMapName" . }}}
+        {{- if $ownership }}
         - name: src
           emptyDir: {}
+        {{- end }}
+        - name: config-volume
+          configMap: {name: {{ include "kernelci-pipeline.configMapName" . }}}
+        {{- if not $ownership }}
+        - name: src
+          emptyDir: {}
+        {{- end }}

@@ -174,11 +174,17 @@ def api_spec(kind, spec):
     pod.setdefault("schedulerName", "default-scheduler")
     pod.setdefault("securityContext", {})
     pod.setdefault("terminationGracePeriodSeconds", 30)
+    for volume in pod.get("volumes", []):
+        for source in ("configMap", "secret"):
+            if source in volume:
+                volume[source].setdefault("defaultMode", 420)
     for container in pod["containers"] + pod["initContainers"]:
         container.setdefault("resources", {})
         container.setdefault("terminationMessagePath", "/dev/termination-log")
         container.setdefault("terminationMessagePolicy", "File")
-        if container["image"] == "busybox":
+        if "livenessProbe" in container:
+            container["livenessProbe"].setdefault("successThreshold", 1)
+        if container["image"] in ("busybox", "curlimages/curl:latest"):
             container.setdefault("imagePullPolicy", "Always")
         for port in container.get("ports", []):
             port.setdefault("protocol", "TCP")
@@ -199,8 +205,20 @@ def preserve_api(values, images, obj):
         images["api"][name] = "busybox"
 
 
+def preserve_pipeline(values, images):
+    # Retain the observed init digests in values for the later drained rollout.
+    values["ownershipOnly"] = {"enabled": True}
+    values["lavaCallback"]["readinessPath"] = ""
+    for name, pins in images.items():
+        if name != BACKEND["pipeline"]:
+            values["components"][name]["replicas"] = 1
+        for init in ("wait-for-api", "credentials"):
+            if init in pins:
+                pins[init] = pins[init].split("@")[0]
+
+
 def plan(role, objects, *, ownership_only=False):
-    check(not ownership_only or role == "api", "Ownership only is limited to API")
+    check(role in BACKEND, "Expected an API or Pipeline workload")
     values = yaml.safe_load((PROFILES / f"{role}.yaml").read_text())
     backend = BACKEND[role]
     workloads = {backend} | set(values.get("components", {}))
@@ -257,6 +275,8 @@ def plan(role, objects, *, ownership_only=False):
     else:
         values["waitForApi"]["image"] = initial["wait-for-api"]
         values["credentialsInit"] = {"image": image_values(initial["credentials"])}
+        if ownership_only:
+            preserve_pipeline(values, images)
     docs = render(role, values)
     expected = {("Deployment", n) for n in workloads} | {("Service", backend)}
     check(len(docs) == len(expected) and
@@ -277,13 +297,14 @@ def plan(role, objects, *, ownership_only=False):
                 check(not {"clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"} & spec.keys(),
                       "Chart must not request a Service allocation")
             check(api_spec(kind, live["spec"]) == api_spec(kind, spec),
-                  f"Ownership transfer would change the {kind} spec")
+                  f"Ownership transfer would change the {kind}/{name} spec")
         if obj["kind"] == "Service":
             check(spec["selector"] == service["spec"]["selector"]
                   and [(p["port"], p["targetPort"]) for p in spec["ports"]] == [(80, 8000)],
                   "Chart changes backend Service routing")
             continue
-        check(spec["replicas"] == int(name == backend), f"Unsafe replica count for {name}")
+        check(spec["replicas"] == int(ownership_only or name == backend),
+              f"Unsafe replica count for {name}")
         pod = spec["template"]["spec"]
         check({c["name"]: c["image"] for c in pod["containers"] + pod["initContainers"]}
               == images[name], f"Rendered images differ for {name}")
@@ -324,12 +345,12 @@ def main():
     parser.add_argument("role", choices=[*BACKEND, "config"])
     parser.add_argument("--config-dir", type=Path, help="Reviewed public Pipeline config source")
     parser.add_argument("--ownership-only", action="store_true",
-                        help="Generate the first API revision without changing the legacy pod or Service")
+                        help="Preserve all running API or Pipeline pods and the backend Service")
     parser.add_argument("--context", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.ownership_only and args.role != "api":
-        parser.error("--ownership-only is limited to api")
+    if args.ownership_only and args.role not in BACKEND:
+        parser.error("--ownership-only requires api or pipeline")
     if (args.role == "config") != bool(args.config_dir):
         parser.error("--config-dir is required only for config")
     namespace = "kernelci-" + ("pipeline" if args.role == "config" else args.role)

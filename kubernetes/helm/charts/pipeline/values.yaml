@@ -1,6 +1,10 @@
 # Set by plan_adoption.py during the phased handover.
 migrationMode: false
 
+# Temporary AKS adoption only. Use the checked output of plan_adoption.py.
+ownershipOnly:
+  enabled: false
+
 # Image used only by the scheduler credentials init containers.
 credentialsInit:
   image:

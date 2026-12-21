@@ -14,8 +14,10 @@ spec:
   template:
     metadata:
       labels: {app: scheduler-lava}
+      {{- if not (.Values.ownershipOnly | default dict).enabled }}
       annotations:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
+      {{- end }}
     spec:
       initContainers:
         {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}

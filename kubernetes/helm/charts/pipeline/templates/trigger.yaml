@@ -13,8 +13,10 @@ spec:
   template:
     metadata:
       labels: {app: trigger}
+      {{- if not (.Values.ownershipOnly | default dict).enabled }}
       annotations:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
+      {{- end }}
     spec:
       initContainers:
         {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
