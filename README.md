@@ -39,10 +39,11 @@ This script is used to deploy the KernelCI API and Pipeline services to a Kubern
 It sets up the necessary namespaces, configure IP, DNS name, and other parameters for the services.
 It might do complete deployment, or just update the existing deployment (secrets, configmaps, etc.).
 
-### api-production-update.sh
-This script is used to update the KernelCI API and Pipeline services in a production environment with updates from the main branch.
-It also updates configuration configmap.
-This script is intended to be run as part of github actions workflow, but can be run manually as well.
+### Production updates
+Core's manual production workflow uses the [Helm updater](kubernetes/helm/README.md#production-updates).
+Complete the [AKS handoff](kubernetes/helm/AKS-MIGRATION.md#hand-over-the-updater-last)
+before enabling the workflow. The legacy `kubernetes/api-production-update.sh`
+is only for installations that still use raw manifests.
 
 ### create_kci_k8s_azure_build.sh
 This is initial version (not complete yet) of script to create KernelCI Kubernetes cluster on Azure for builders.

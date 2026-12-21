@@ -12,6 +12,9 @@ metadata:
     app: monitor
 spec:
   replicas: {{ dig "replicas" 1 $component }}
+  {{- if .Values.recreateWorkers }}
+  strategy: {type: Recreate, rollingUpdate: null}
+  {{- end }}
   selector:
     matchLabels: {app: monitor}
   template:

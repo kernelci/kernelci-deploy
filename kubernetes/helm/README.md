@@ -315,6 +315,7 @@ kubectl, Helm, yq and the selected Kubernetes context.
 | `show-deployments` | List API and Pipeline Deployments in the selected context/namespaces. |
 | `full` | Create/update namespaces, provision networking, apply credentials, install controllers and deploy both charts. |
 | `apply [CONFIG_DIRECTORY]` | Apply chart defaults plus selected environment values, without provisioning infrastructure or credentials. |
+| `check-update` | Check ownership, release status and migration settings without changing either release. |
 | `update [CONFIG_DIRECTORY]` | Update existing releases using supplied digests and selected Pipeline configuration; preserve installed settings. |
 | `config [CONFIG_DIRECTORY]`, `pipeline-configmap` | Refresh chart-managed Pipeline configuration, preserving installed values; only `config` accepts a directory argument. |
 | `token` | Apply all credentials, refresh Pipeline configuration and apply the Pipeline `environment` values. |
@@ -339,8 +340,9 @@ ClusterIssuer; it is not a complete uninstall of shared controllers and CRDs.
 When using `pipelineConfig.existingConfigMap`, manage that ConfigMap separately:
 `config`, `pipeline-configmap` and `token` retain its reference rather than updating
 its contents. `backup-config` currently always reads `pipeline-configmap`, even
-when a different external name is configured. `update` explicitly switches the
-release back to chart-managed configuration.
+when a different external name is configured. `check-update` and `update` stop if the Pipeline
+files still come from an external ConfigMap. Transfer them separately using
+the [AKS migration guide](AKS-MIGRATION.md).
 
 ### Optional MongoDB
 
@@ -386,85 +388,84 @@ labelled `app=mongo`; external mode does not create such a pod.
 
 ### Production updates
 
-`api-production-update.sh` is the Helm equivalent of the legacy production
-updater. Run it after the API and Pipeline releases have been installed with
-`deploy.sh full`. It reads the same selected environment YAML files,
-Kubernetes context, namespaces, and Pipeline configuration include list as
-`deploy.sh`. It can be invoked from any working directory:
+Core's manual **Production deploy** workflow calls the Helm wrapper twice.
+Keep it disabled until the [updater handoff](AKS-MIGRATION.md#hand-over-the-updater-last)
+is complete. A merge alone does not release either migration lock.
+
+1. Before tagging or building, Core checks out deployment tooling and runs
+   `bash kubernetes/helm/deploy.sh check-update`. It requires the API and
+   callback Deployments to have the expected Helm owners, both releases to
+   be deployed outside migration and Pipeline files to be chart-managed.
+2. Core builds from the tagged source revisions. Each application build
+   reports its Docker Hub digest. The deploy job checks out the same tooling
+   commit and the Pipeline commit used for the images. It sets
+   `PIPELINE_CHECKOUT_DIR` to that checkout and calls `deploy.sh update`
+   with all three digests. Both jobs use `ci-tools.sh` on Linux x86-64
+   runners to install checksum-verified Helm 3, kubectl and yq v4.
+
+The wrapper repeats the preflight to catch changes during the build.
+It targets the context, namespaces and image prefix from `deployment.yaml`.
+It uses `helm upgrade --reuse-values` for the installed releases and keeps
+their external stores, Secret references, networking and worker settings.
+It never runs `full`, `apply`, credential provisioning or an install.
+For `kernelci-org/prod`, review changes to the ordered list of public
+configuration files in `deployment.yaml` alongside Pipeline changes. A
+missing selected file fails the update. New files require explicit selection.
+
+The wrapper stages both local image pin files and previews both upgrades
+with Helm server dry runs before changing the cluster. It then performs
+four upgrades, each with the configured `update.timeout`.
+
+1. Save the desired trigger replica count in `updateTriggerReplicas`, stop
+   the trigger and wait for its pods to exit. This revision retains the old
+   Pipeline images and files and sets single-instance workers to `Recreate`
+   for both rollout and rollback. The callback keeps its rolling strategy.
+2. Update the API image and wait for its rollout.
+3. Upgrade Pipeline with the trigger still stopped. Pin the workers, scheduler
+   credentials init containers and callback by digest, refresh the managed
+   ConfigMap and wait for readiness and the callback rollout.
+4. Restore the saved trigger count, including an intentional zero, and clear
+   `updateTriggerReplicas`. Publish the staged pins to the local
+   `api-values.yaml` and `pipeline-values.yaml` only after success. The files
+   are renamed separately. Inspect both on a filesystem error. Core does
+   not commit the runner's local files.
+
+Kubernetes readiness does not verify scheduling or callback delivery.
+Supervise a complete canary. There is no automatic rollback across releases.
+On failure the trigger may still be paused. Inspect both histories and
+[recover the release pair](AKS-MIGRATION.md#hand-over-the-updater-last)
+before retrying. A failed or pending release blocks the next update.
+
+#### Manual use
+
+With pre-resolved digests, Git checkout and tools available locally, run
+the following from the deployment repository root. Select a single writer
+and replace the placeholders with full SHA-256 digests.
 
 ```sh
-bash kubernetes/helm/api-production-update.sh
-# Use already published images, for example after CI has built them:
-bash kubernetes/helm/api-production-update.sh workflow
-```
-
-The normal run clones Core, API, and Pipeline into a temporary directory,
-records their revisions, and uses Core's `kci docker build` to build and push
-the base, API, Pipeline, and LAVA callback images. Existing source checkouts
-are preserved. Both modes pull the three deployment images, report their
-digests and creation dates, fetch fresh Pipeline configuration, and invoke
-`deploy.sh update`. The temporary files are removed on exit.
-
-Git, Docker, kubectl, Helm, Python 3, and
-[Mike Farah yq v4](https://github.com/mikefarah/yq) must already be installed.
-Building uses `python:3.11`, the host Docker socket,
-and `$HOME/.docker` credentials, as in the legacy updater. Configure Docker
-registry authentication before running. No legacy `configmap.yaml` is needed:
-the API keeps its installed Helm configuration.
-
-Source repositories and branches come from `sources.{core,api,pipeline}` in
-`deployment.yaml`. `build.imagePrefix` controls the build/pull destination, such
-as `kernelci/` or `registry.example.com/team/`. Images are published/pulled as
-`<imagePrefix>kernelci:{api,pipeline,lava-callback}`. Fresh configuration comes
-from that run's Pipeline checkout, including in `workflow` mode. Include directories
-written as `kernelci-pipeline` or `kernelci-pipeline/...` resolve against that fresh
-checkout. Other relative directories still resolve from `kubernetes/helm`, and
-absolute directories retain their configured locations.
-
-The update command requires both releases to exist and uses `--reuse-values`
-to retain their installed settings, including credentials references,
-networking, commands, resources, and replica counts. It pins the API, every
-Pipeline workload (including timeout, closing, and holdoff), LAVA callback,
-and scheduler credentials init containers to the resolved digests. It refreshes
-the chart-managed Pipeline ConfigMap using the selected configuration files;
-this switches an external `pipelineConfig.existingConfigMap` to chart-managed
-configuration if one was configured. It does not rerun infrastructure or
-credential provisioning, or reapply environment values files to the releases.
-
-The updater uses `<build.imagePrefix>kernelci` as the repository for all these
-image pins, even if installed component repositories differ. Set the build prefix
-to the intended publication/deployment registry before running it. The directory
-of an existing local checkout does not determine the sources used for this update.
-
-Before the first Helm upgrade, `deploy.sh update` stages and validates both
-local image pin edits. It publishes the new repositories and `tag@sha256:<digest>`
-pins to the selected environment's `api-values.yaml` and `pipeline-values.yaml`
-only after both releases and the final trigger restore succeed. This includes
-the scheduler credentials init image. Check both files after any filesystem
-error since they are renamed separately. These remain local edits.
-
-API is upgraded first with `--wait`. Pipeline is upgraded with the trigger
-scaled to zero, and the trigger's previous replica count is restored in a
-second upgrade after the other workloads are ready. Each upgrade waits up to
-`update.timeout` in `deployment.yaml`. These waits check Kubernetes readiness;
-they do not exercise complete job processing. Upgrades of the two releases
-are independent, with no automatic rollback. A failed Pipeline update may
-leave the trigger paused; fix the failure and rerun. Its original replica
-count is saved in the release's `updateTriggerReplicas` value until restored.
-
-To update directly using previously resolved digests and a local configuration
-directory, replace the placeholders below with full SHA-256 digests:
-
-```sh
+export DEPLOYMENT=kernelci-org ENVIRONMENT=prod
+bash kubernetes/helm/deploy.sh check-update
 API_IMAGE_DIGEST='sha256:<64-hex-characters>' \
 PIPELINE_IMAGE_DIGEST='sha256:<64-hex-characters>' \
 LAVA_CALLBACK_IMAGE_DIGEST='sha256:<64-hex-characters>' \
-bash kubernetes/helm/deploy.sh update /path/to/pipeline/config
+PIPELINE_CHECKOUT_DIR=/path/to/kernelci-pipeline \
+bash kubernetes/helm/deploy.sh update
 ```
 
-For direct updates, the image repository defaults to `<build.imagePrefix>kernelci`;
-the updater passes its resolved repository through `UPDATE_IMAGE_REPOSITORY`. Direct `update` without a directory
-argument uses all entries in `pipelineConfig.include`.
+The default repository is `<build.imagePrefix>kernelci` for all three
+images. `UPDATE_IMAGE_REPOSITORY` overrides it. With a single include,
+`update /path/to/pipeline/config` overrides the configuration directory.
+
+The local `bash kubernetes/helm/api-production-update.sh` helper first runs
+the same checks. By default it clones the configured Core, API and Pipeline
+branches into temporary directories and builds and pushes images using
+Core's `kci docker build`, `python:3.11`, the Docker socket and `$HOME/.docker`.
+The optional `workflow` argument skips building. Both modes pull the
+published tags, resolve digests and use a fresh Pipeline checkout. These
+tags and branches can move independently. For reproducible updates use
+the exact revisions and digests as Core does. Install Git, Docker, kubectl,
+Helm 3, Python 3 and [Mike Farah yq v4](https://github.com/mikefarah/yq)
+before running the helper.
 
 ### Selecting Pipeline configuration files
 

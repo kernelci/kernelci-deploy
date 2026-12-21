@@ -44,7 +44,96 @@ pipelineConfig:
   # Relative directories are resolved from kubernetes/helm, independently of cwd.
   include:
     - directory: kernelci-pipeline/config
-      files: all
+      # Match the managed ConfigMap, including the runtime templates. The
+      # ordered file list is also part of each worker's configuration checksum.
+      files:
+        - fragments.yaml
+        - hardware_registry/broadcom.yaml
+        - hardware_registry/cix.yaml
+        - hardware_registry/google.yaml
+        - hardware_registry/index.yaml
+        - hardware_registry/nxp.yaml
+        - hardware_registry/samsung.yaml
+        - hardware_registry/schema.yaml
+        - hardware_registry/ti.yaml
+        - jobs-chromeos.yaml
+        - jobs-cip.yaml
+        - jobs-pull-labs.yaml
+        - jobs.yaml
+        - kernelci.toml
+        - logger.conf
+        - pipeline-pull-labs.yaml
+        - pipeline.yaml
+        - platforms-chromeos.yaml
+        - platforms-cip.yaml
+        - platforms.yaml
+        - rootfs.yaml
+        - runtime/baseline-nfs.jinja2
+        - runtime/baseline.jinja2
+        - runtime/blktests-ddp.jinja2
+        - runtime/coverage-report.jinja2
+        - runtime/cvehound.jinja2
+        - runtime/generic.jinja2
+        - runtime/kbuild.jinja2
+        - runtime/kselftest-pull-labs.jinja2
+        - runtime/kunit.jinja2
+        - runtime/kvm-unit-tests.jinja2
+        - runtime/ltp-pull-labs.jinja2
+        - runtime/ltp.jinja2
+        - runtime/nipa-update.jinja2
+        - runtime/rt-tests.jinja2
+        - runtime/tegra-pull-labs.jinja2
+        - runtime/unixbench-pull-labs.jinja2
+        - scheduler-chromeos.yaml
+        - scheduler-cip.yaml
+        - scheduler-pull-labs.yaml
+        - scheduler.yaml
+        - trees/aaptel.yaml
+        - trees/amlogic.yaml
+        - trees/android.yaml
+        - trees/ardb.yaml
+        - trees/arm64.yaml
+        - trees/arnd.yaml
+        - trees/broonie.yaml
+        - trees/cip.yaml
+        - trees/clk.yaml
+        - trees/collabora.yaml
+        - trees/efi.yaml
+        - trees/hyperv.yaml
+        - trees/kernelci.yaml
+        - trees/khilman.yaml
+        - trees/krzysztof.yaml
+        - trees/kselftest.yaml
+        - trees/lee.yaml
+        - trees/linusw.yaml
+        - trees/linux-pci.yaml
+        - trees/mainline.yaml
+        - trees/media-committers.yaml
+        - trees/media.yaml
+        - trees/mediatek.yaml
+        - trees/net-next.yaml
+        - trees/netdev-testing.yaml
+        - trees/next.yaml
+        - trees/omap.yaml
+        - trees/padovan.yaml
+        - trees/pm.yaml
+        - trees/qcom-next.yaml
+        - trees/qcom.yaml
+        - trees/renesas.yaml
+        - trees/riscv.yaml
+        - trees/robh.yaml
+        - trees/rppt.yaml
+        - trees/sashal-next.yaml
+        - trees/soc.yaml
+        - trees/stable-rc.yaml
+        - trees/stable-rt.yaml
+        - trees/stable.yaml
+        - trees/tegra.yaml
+        - trees/thermal.yaml
+        - trees/tip.yaml
+        - trees/ulfh.yaml
+        - trees/vireshk.yaml
+        - trees.yaml
 
 update:
   timeout: 10m

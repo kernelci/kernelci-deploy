@@ -19,6 +19,7 @@ Commands:
   show-deployments           Test cluster access and list API/Pipeline deployments
   full                       Deploy everything
   apply                      Apply environment values to both releases without provisioning infrastructure
+  check-update               Check existing Helm releases without changing them
   update                     Update installed releases using image digests and fresh Pipeline config
   delete-all                 Delete the API, Pipeline and Envoy namespaces
   token                      Update tokens, credentials, and Pipeline config
@@ -409,6 +410,35 @@ stage_image_values() (
     yq eval -i "${pipeline_expression}" "${work_dir}/pipeline-values.yaml"
 )
 
+check_update_release() {
+    local namespace="$1" release="$2"
+    # A successful status command can also describe a failed or pending release.
+    # Never log the release JSON, which contains values and rendered resources.
+    helm status "$release" --kube-context "$CONTEXT" -n "$namespace" -o json |
+        python3 -c '
+import json, sys
+release = json.load(sys.stdin)
+name = sys.argv[1]
+if release["name"] != name or release["namespace"] != sys.argv[2] or release["info"]["status"] != "deployed":
+    sys.exit(f"Check the current {name} revision before updating")
+config = release["config"]
+if (config.get("migrationMode") or config.get("ownershipOnly", {}).get("enabled")
+        or config.get("migrationStandby", "disabled") != "disabled"):
+    sys.exit(f"Complete the {name} migration separately. See AKS-MIGRATION.md")
+if config.get("pipelineConfig", {}).get("existingConfigMap"):
+    sys.exit("Transfer the external Pipeline ConfigMap separately. See AKS-MIGRATION.md")
+print("Current", name, "revision", release["version"])
+' "$release" "$namespace"
+}
+
+check_update_target() {
+    require_command python3
+    check_application_owner "$NS_API" kernelci-api api required
+    check_application_owner "$NS_PIPELINE" kernelci-pipeline lava-callback required
+    check_update_release "$NS_API" kernelci-api
+    check_update_release "$NS_PIPELINE" kernelci-pipeline
+}
+
 update_releases() (
     # Update existing releases only: retain their config, Secrets and networking.
     local config_dir="${1:-}"
@@ -427,8 +457,6 @@ update_releases() (
         }
     done
     [[ "${NS_API}" != "${NS_PIPELINE}" ]] || { echo "API and Pipeline namespaces must differ" >&2; return 1; }
-    helm status kernelci-api --kube-context "${CONTEXT}" -n "${NS_API}" >/dev/null
-    helm status kernelci-pipeline --kube-context "${CONTEXT}" -n "${NS_PIPELINE}" >/dev/null
     build_pipeline_file_args "${config_dir}"
     trigger_replicas="$(helm get values kernelci-pipeline --all --kube-context "${CONTEXT}" -n "${NS_PIPELINE}" -o json | python3 -c '
 import json, sys
@@ -449,12 +477,6 @@ print(replicas)
     trap 'rm -rf -- "${work_dir}"' EXIT
     stage_image_values "$work_dir" "${repository}" "${pipeline_components[@]}"
 
-    echo "[UPDATE] Updating API in ${CONTEXT}/${NS_API}"
-    helm upgrade kernelci-api "${SCRIPT_DIR}/charts/api" \
-        --kube-context "${CONTEXT}" --namespace "${NS_API}" --reuse-values \
-        --set-string "image.repository=${repository}" \
-        --set-string "image.tag=api@${API_IMAGE_DIGEST}" --wait --timeout "${timeout}"
-
     for component in "${pipeline_components[@]}"; do
         image_args+=(--set-string "components.${component}.image.repository=${repository}")
         image_args+=(--set-string "components.${component}.image.tag=pipeline@${PIPELINE_IMAGE_DIGEST}")
@@ -465,21 +487,41 @@ print(replicas)
         --set-string "credentialsInit.image.repository=${repository}"
         --set-string "credentialsInit.image.tag=pipeline@${PIPELINE_IMAGE_DIGEST}"
     )
+    local common=(--kube-context "$CONTEXT" --reuse-values --no-hooks --wait
+                  --timeout "$timeout" --history-max 60)
+    local api=(helm upgrade kernelci-api "$SCRIPT_DIR/charts/api" -n "$NS_API"
+               "${common[@]}" --set-string "image.repository=$repository"
+               --set-string "image.tag=api@$API_IMAGE_DIGEST")
+    local pipeline=(helm upgrade kernelci-pipeline "$SCRIPT_DIR/charts/pipeline"
+                    -n "$NS_PIPELINE" "${common[@]}")
+    # Save a rollback revision with the previous images and configuration, a
+    # stopped trigger and Recreate already set for the single-instance workers.
+    local paused=(--set "updateTriggerReplicas=$trigger_replicas" --set components.trigger.replicas=0
+                  --set recreateWorkers=true)
+    local workers=("${paused[@]}" "${pipeline_file_args[@]}" "${image_args[@]}")
+
+    # Validate both candidates before pausing anything. Do not print manifests.
+    "${api[@]}" --dry-run=server --hide-secret >/dev/null
+    "${pipeline[@]}" "${workers[@]}" --dry-run=server --hide-secret >/dev/null
+
+    trap 'echo "[UPDATE] Check both release histories and the trigger before retrying. See AKS-MIGRATION.md" >&2' ERR
+    echo "[UPDATE] Pausing the trigger (restore to $trigger_replicas replicas)"
+    "${pipeline[@]}" "${paused[@]}"
+    # Helm's wait for a zero replica Deployment can finish before the old pod exits.
+    kubectl --context "$CONTEXT" -n "$NS_PIPELINE" wait --for=delete pod \
+        -l app=trigger --timeout="$timeout"
+
+    echo "[UPDATE] Updating API in $CONTEXT/$NS_API"
+    "${api[@]}"
+    kubectl --context "$CONTEXT" -n "$NS_API" rollout status deployment/api --timeout="$timeout"
+
     echo "[UPDATE] Updating Pipeline with the trigger paused"
-    if ! helm upgrade kernelci-pipeline "${SCRIPT_DIR}/charts/pipeline" \
-        --kube-context "${CONTEXT}" --namespace "${NS_PIPELINE}" --reuse-values \
-        --set-string 'pipelineConfig.existingConfigMap=' \
-        "${pipeline_file_args[@]}" "${image_args[@]}" \
-        --set "updateTriggerReplicas=${trigger_replicas}" --set components.trigger.replicas=0 \
-        --wait --timeout "${timeout}"; then
-        echo "Pipeline upgrade failed; trigger may be paused. Fix the failure and rerun the update to resume it." >&2
-        return 1
-    fi
-    echo "[UPDATE] Pipeline ready; restoring trigger replicas to ${trigger_replicas}"
-    helm upgrade kernelci-pipeline "${SCRIPT_DIR}/charts/pipeline" \
-        --kube-context "${CONTEXT}" --namespace "${NS_PIPELINE}" --reuse-values \
-        --set "components.trigger.replicas=${trigger_replicas}" --set updateTriggerReplicas=null \
-        --wait --timeout "${timeout}"
+    "${pipeline[@]}" "${workers[@]}"
+    kubectl --context "$CONTEXT" -n "$NS_PIPELINE" rollout status deployment/lava-callback --timeout="$timeout"
+
+    echo "[UPDATE] Pipeline ready; restoring trigger replicas to $trigger_replicas"
+    "${pipeline[@]}" --set "components.trigger.replicas=$trigger_replicas" --set updateTriggerReplicas=null
+    trap - ERR
 
     mv -f -- "${work_dir}/api-values.yaml" "$API_VALUES_FILE"
     mv -f -- "${work_dir}/pipeline-values.yaml" "$PIPELINE_VALUES_FILE"
@@ -563,7 +605,10 @@ check_context
 check_deployment_files
 
 case "${1:-usage}" in
-    full|apply|update|token|pipeline-credentials|config|pipeline-configmap|cert)
+    check-update|update)
+        check_update_target
+        ;;
+    full|apply|token|pipeline-credentials|config|pipeline-configmap|cert)
         check_application_owner "$NS_API" kernelci-api api
         check_application_owner "$NS_PIPELINE" kernelci-pipeline lava-callback
         ;;
@@ -596,6 +641,7 @@ case "${1:-usage}" in
     config)
         deploy_pipeline_config "${2:-}"
         ;;
+    check-update) ;;  # Both releases checked above.
     update)
         update_releases "${2:-}"
         ;;

@@ -37,11 +37,7 @@ done
 [[ "$(yq --version)" == *'version v4.'* ]] || { echo "Mike Farah yq v4 is required" >&2; exit 1; }
 
 # Validate the target before building or pushing anything.
-bash "${SCRIPT_DIR}/deploy.sh" show-deployments
-check_application_owner "$NS_API" kernelci-api api
-check_application_owner "$NS_PIPELINE" kernelci-pipeline lava-callback
-helm status kernelci-api --kube-context "${CONTEXT}" -n "${NS_API}" >/dev/null
-helm status kernelci-pipeline --kube-context "${CONTEXT}" -n "${NS_PIPELINE}" >/dev/null
+bash "${SCRIPT_DIR}/deploy.sh" check-update
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf -- "${WORK_DIR}"' EXIT
