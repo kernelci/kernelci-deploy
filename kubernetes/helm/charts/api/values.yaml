@@ -9,6 +9,13 @@ ownershipOnly:
 replicaCount: 1
 readinessPath: ""
 
+# API-only migration. First warm a second Deployment, then explicitly switch
+# the existing Service. Return to warm and verify drainage before disabling.
+migrationStandby: disabled
+# Require ten seconds of readiness and defer SIGTERM for endpoint removal.
+# Always enabled for the standby. Enable on the primary while it is offline.
+useRolloutDelays: false
+
 image:
   repository: kernelci/kernelci
   tag: api
