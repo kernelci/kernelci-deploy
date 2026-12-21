@@ -2,6 +2,25 @@
 {{- $mongo := .Values.mongo | default dict -}}
 {{- $mongoHost := .Values.waitForMongo.host -}}
 {{- $mongoPort := .Values.waitForMongo.port -}}
+{{- $handover := .Values.ownershipOnly | default dict -}}
+{{- $waitImage := .Values.waitImage -}}
+{{- if and (hasKey $handover "enabled") (not (kindIs "bool" $handover.enabled)) -}}
+{{- fail "ownershipOnly.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $handover.enabled -}}
+{{- if or (not (kindIs "bool" .Values.migrationMode)) (not .Values.migrationMode)
+          $mongo.enabled .Values.redis.enabled .Values.gateway.enabled .Values.issuer.enabled
+          (not .Values.config.existingConfigMap) (not $mongoHost) .Values.readinessPath
+          .Values.config.mongoServiceSecretKey (ne (toString .Values.replicaCount) "1") -}}
+{{- fail "ownershipOnly requires the API-only migration profile with the legacy template" -}}
+{{- end -}}
+{{- if or (not (regexMatch "^api@sha256:[0-9a-f]{64}$" .Values.image.tag))
+          (not (regexMatch "^busybox@sha256:[0-9a-f]{64}$" .Values.waitImage)) -}}
+{{- fail "ownershipOnly requires both observed image digests from plan_adoption.py" -}}
+{{- end -}}
+{{- /* Pinning the legacy init containers would roll the only API pod. */ -}}
+{{- $waitImage = "busybox" -}}
+{{- end -}}
 {{- if $mongo.enabled -}}
 {{- $mongoHost = "mongo" -}}
 {{- $mongoPort = 27017 -}}
@@ -26,17 +45,24 @@ spec:
     metadata:
       labels:
         app: api
+      {{- if $handover.enabled }}
+      {{- with $handover.restartedAt }}
+      annotations:
+        kubectl.kubernetes.io/restartedAt: {{ . | quote }}
+      {{- end }}
+      {{- else }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      {{- end }}
     spec:
       initContainers:
         {{ if $mongoHost }}
         - name: wait-for-mongo
-          image: {{ .Values.waitImage | quote }}
+          image: {{ $waitImage | quote }}
           command: ["sh", "-c", {{ printf "until nc -z %s %v; do echo waiting for mongo; sleep 2; done" $mongoHost $mongoPort | quote }}]
         {{ end }}
         - name: wait-for-redis
-          image: {{ .Values.waitImage | quote }}
+          image: {{ $waitImage | quote }}
           command: ["sh", "-c", {{ printf "until nc -z %s 6379; do echo waiting for redis; sleep 2; done" .Values.config.redisHost | quote }}]
       containers:
         - name: api
@@ -45,8 +71,10 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           ports:
-            - name: http
-              containerPort: 8000
+            - containerPort: 8000
+              {{- if not $handover.enabled }}
+              name: http
+              {{- end }}
           command: [uvicorn]
           args: [api.main:versioned_app, --port, "8000", --host, 0.0.0.0]
           {{- with .Values.readinessPath }}
@@ -60,15 +88,29 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: secret-key}}
             - name: UNIFIED_SECRET
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: unified_secret, optional: true}}
+            {{- if $handover.enabled }}
+            - name: EMAIL_SENDER
+              valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: email_sender}}
+            {{- end }}
             - name: EMAIL_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: email-password}}
+            {{- if $handover.enabled }}
+            {{- range $name, $key := dict "SMTP_HOST" "smtp_host" "SMTP_PORT" "smtp_port" }}
+            - name: {{ $name }}
+              valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: {{ $key }}}}
+            {{- end }}
+            {{- end }}
             - name: MONGO_SERVICE
               {{- if and (not $mongo.enabled) .Values.config.mongoServiceSecretKey }}
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: {{ .Values.config.mongoServiceSecretKey }}}}
               {{- else }}
               valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: mongo_service}}
               {{- end }}
-            {{- range $name, $key := dict "EMAIL_SENDER" "email_sender" "SMTP_HOST" "smtp_host" "SMTP_PORT" "smtp_port" "REDIS_HOST" "redis_host" }}
+            {{- $remaining := dict "REDIS_HOST" "redis_host" }}
+            {{- if not $handover.enabled }}
+            {{- $remaining = merge $remaining (dict "EMAIL_SENDER" "email_sender" "SMTP_HOST" "smtp_host" "SMTP_PORT" "smtp_port") }}
+            {{- end }}
+            {{- range $name, $key := $remaining }}
             - name: {{ $name }}
               valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: {{ $key }}}}
             {{- end }}
@@ -81,8 +123,10 @@ metadata:
     {{- include "kernelci-api.labels" . | nindent 4 }}
 spec:
   ports:
-    - name: http
-      port: {{ .Values.service.port }}
+    - port: {{ .Values.service.port }}
+      {{- if not $handover.enabled }}
+      name: http
+      {{- end }}
       targetPort: {{ .Values.service.targetPort }}
   selector:
     app: api
