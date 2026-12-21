@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -230,6 +231,90 @@ class AdoptionTests(unittest.TestCase):
                          {"config": {"existingConfigMap": "", "mongoService": "mongodb://test"}}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 planner.render("api", {**original, **override})
+
+    def test_api_standby_switches_only_the_service_selector(self):
+        owner = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
+        rolled = {**owner, "ownershipOnly": {"enabled": False},
+                  "readinessPath": "/latest/", "useRolloutDelays": True}
+
+        def resources(values, stage):
+            docs = planner.render("api", {**values, "migrationStandby": stage})
+            result = {(obj["kind"], obj["metadata"]["name"]): obj for obj in docs}
+            self.assertEqual(len(result), len(docs))
+            self.assertEqual({obj["kind"] for obj in docs}, {"Deployment", "Service"})
+            return result
+
+        def switched(objects):
+            changed = deepcopy(objects)
+            changed[service]["spec"]["selector"] = {"app": "api-standby"}
+            return changed
+
+        main = ("Deployment", "api")
+        extra = ("Deployment", "api-standby")
+        service = ("Service", "api")
+        original = resources(owner, "disabled")
+        warm = resources(owner, "warm")
+        serving = resources(owner, "serving")
+        replaced = resources(rolled, "serving")
+        returned = resources(rolled, "warm")
+        final = resources(rolled, "disabled")
+        self.assertEqual(set(original), {main, service})
+        self.assertEqual(set(final), {main, service})
+        self.assertEqual(warm, {**original, extra: warm[extra]})
+        self.assertEqual(serving, switched(warm))
+        self.assertEqual(replaced, switched(returned))
+        self.assertEqual(returned, {**final, extra: warm[extra]})
+        self.assertEqual(serving[extra], replaced[extra])
+        self.assertEqual(original[service]["spec"]["selector"], {"app": "api"})
+        self.assertEqual(final[service]["spec"]["selector"], {"app": "api"})
+        self.assertEqual(final[service]["spec"]["ports"],
+                         [{"port": 80, "targetPort": 8000, "name": "http"}])
+        self.assertNotIn("minReadySeconds", warm[main]["spec"])
+        for dep in (warm[extra], final[main]):
+            spec = dep["spec"]
+            labels = {"app": dep["metadata"]["name"]}
+            self.assertEqual(spec["selector"], {"matchLabels": labels})
+            self.assertEqual(spec["template"]["metadata"]["labels"], labels)
+            self.assertEqual(spec["minReadySeconds"], 10)
+            self.assertEqual(spec["replicas"], 1)
+            self.assertEqual(dep["metadata"]["annotations"]["kernelci.org/helm-migration"], "true")
+            pod = spec["template"]["spec"]
+            container, = pod["containers"]
+            self.assertEqual(container["lifecycle"], {"preStop": {"sleep": {"seconds": 10}}})
+            self.assertEqual(container["readinessProbe"]["httpGet"], {"path": "/latest/", "port": "http"})
+            self.assertTrue(all(c["image"] == owner["waitImage"] for c in pod["initContainers"]))
+        self.assertEqual(warm[extra]["spec"]["template"]["spec"], final[main]["spec"]["template"]["spec"])
+
+    def test_api_standby_upgrade_requires_the_live_route(self):
+        owner = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
+        # A client-only upgrade preview cannot validate the selected backend.
+        for stage in ("warm", "serving"):
+            with self.subTest(stage=stage):
+                result = subprocess.run(
+                    ["helm", "template", "kernelci-api", str(HELM / "charts/api"),
+                     "--namespace", "kernelci-api", "--is-upgrade", "--values", "-"],
+                    input=yaml.safe_dump({**owner, "migrationStandby": stage}),
+                    text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--dry-run=server", result.stderr)
+
+    def test_api_standby_rejects_incompatible_profiles(self):
+        owner = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
+        target = {**owner, "migrationStandby": "serving", "ownershipOnly": {"enabled": False},
+                  "readinessPath": "/latest/", "useRolloutDelays": True}
+        for override in ({"migrationStandby": "serve"}, {"migrationStandby": False},
+                         {"migrationMode": False}, {"migrationMode": "false"}, {"replicaCount": 2},
+                         {"gateway": {"enabled": True}}, {"redis": {"enabled": True}},
+                         {"mongo": {"enabled": True}}, {"issuer": {"enabled": True}},
+                         {"image": {"tag": "api"}}, {"waitImage": "busybox"},
+                         {"service": {"port": 8000}}, {"service": {"targetPort": "http"}},
+                         {"config": {"existingConfigMap": ""}}, {"useRolloutDelays": False},
+                         {"useRolloutDelays": "true"}, {"readinessPath": "/healthz"},
+                         {"readinessPath": ""}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                planner.render("api", {**target, **override})
+        with self.assertRaises(ValueError):
+            planner.render("api", {**owner, "migrationStandby": "warm", "useRolloutDelays": True})
 
     def test_pipeline_ownership_preserves_every_spec_and_the_drained_plan(self):
         objects = exact_legacy_pipeline()

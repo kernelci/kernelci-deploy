@@ -3,49 +3,82 @@
 {{- $mongoHost := .Values.waitForMongo.host -}}
 {{- $mongoPort := .Values.waitForMongo.port -}}
 {{- $handover := .Values.ownershipOnly | default dict -}}
-{{- $waitImage := .Values.waitImage -}}
+{{- /* --reuse-values from the ownership chart can omit both new keys. */ -}}
+{{- $stage := "disabled" -}}
+{{- if hasKey .Values "migrationStandby" -}}
+{{- $stage = .Values.migrationStandby -}}
+{{- end -}}
+{{- if not (has $stage (list "disabled" "warm" "serving")) -}}
+{{- fail "migrationStandby must be disabled, warm or serving" -}}
+{{- end -}}
+{{- $standby := ne $stage "disabled" -}}
+{{- if and (hasKey .Values "useRolloutDelays") (not (kindIs "bool" .Values.useRolloutDelays)) -}}
+{{- fail "useRolloutDelays must be a boolean" -}}
+{{- end -}}
+{{- if and .Values.useRolloutDelays (not .Values.readinessPath) -}}
+{{- fail "useRolloutDelays requires a readiness probe on api" -}}
+{{- end -}}
 {{- if and (hasKey $handover "enabled") (not (kindIs "bool" $handover.enabled)) -}}
 {{- fail "ownershipOnly.enabled must be a boolean" -}}
 {{- end -}}
-{{- if $handover.enabled -}}
+{{- if or $handover.enabled $standby -}}
 {{- if or (not (kindIs "bool" .Values.migrationMode)) (not .Values.migrationMode)
           $mongo.enabled .Values.redis.enabled .Values.gateway.enabled .Values.issuer.enabled
-          (not .Values.config.existingConfigMap) (not $mongoHost) .Values.readinessPath
+          (not .Values.config.existingConfigMap) (not $mongoHost) (and $handover.enabled .Values.readinessPath)
           .Values.config.mongoServiceSecretKey (ne (toString .Values.replicaCount) "1") -}}
-{{- fail "ownershipOnly requires the API-only migration profile with the legacy template" -}}
+{{- fail "ownershipOnly and migrationStandby require the single-replica API migration profile" -}}
 {{- end -}}
 {{- if or (not (regexMatch "^api@sha256:[0-9a-f]{64}$" .Values.image.tag))
           (not (regexMatch "^busybox@sha256:[0-9a-f]{64}$" .Values.waitImage)) -}}
-{{- fail "ownershipOnly requires both observed image digests from plan_adoption.py" -}}
+{{- fail "ownershipOnly and migrationStandby require both observed image digests from plan_adoption.py" -}}
 {{- end -}}
-{{- /* Pinning the legacy init containers would roll the only API pod. */ -}}
-{{- $waitImage = "busybox" -}}
+{{- if and $standby (or (ne (toString .Values.service.port) "80") (ne (toString .Values.service.targetPort) "8000")
+                        (and (not $handover.enabled) (or (ne .Values.readinessPath "/latest/") (not .Values.useRolloutDelays)))) -}}
+{{- fail "migrationStandby requires the adopted Service ports and a protected primary after replacement" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade .Values.migrationMode -}}
+{{- include "kernelci-api.checkStandby" . -}}
 {{- end -}}
 {{- if $mongo.enabled -}}
 {{- $mongoHost = "mongo" -}}
 {{- $mongoPort = 27017 -}}
 {{- end -}}
+{{- $names := list "api" -}}
+{{- if $standby -}}
+{{- $names = append $names "api-standby" -}}
+{{- end -}}
+{{- range $name := $names }}
+{{- with $ }}
+{{- $legacy := and (eq $name "api") (default false $handover.enabled) -}}
+{{- $delays := or (eq $name "api-standby") .Values.useRolloutDelays -}}
+{{- /* Never change the old pod template while preparing the standby. */ -}}
+{{- $waitImage := ternary "busybox" .Values.waitImage $legacy -}}
+{{- $path := ternary "/latest/" .Values.readinessPath (eq $name "api-standby") -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: api
+  name: {{ $name }}
   {{- if .Values.migrationMode }}
   annotations:
     kernelci.org/helm-migration: "true"
   {{- end }}
   labels:
     {{- include "kernelci-api.labels" . | nindent 4 }}
-    app: api
+    app: {{ $name }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if $delays }}
+  minReadySeconds: 10
+  {{- end }}
   selector:
     matchLabels:
-      app: api
+      app: {{ $name }}
   template:
     metadata:
       labels:
-        app: api
-      {{- if $handover.enabled }}
+        app: {{ $name }}
+      {{- if $legacy }}
       {{- with $handover.restartedAt }}
       annotations:
         kubectl.kubernetes.io/restartedAt: {{ . | quote }}
@@ -72,12 +105,18 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           ports:
             - containerPort: 8000
-              {{- if not $handover.enabled }}
+              {{- if not $legacy }}
               name: http
               {{- end }}
+          {{- if $delays }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 10
+          {{- end }}
           command: [uvicorn]
           args: [api.main:versioned_app, --port, "8000", --host, 0.0.0.0]
-          {{- with .Values.readinessPath }}
+          {{- with $path }}
           readinessProbe:
             httpGet: {path: {{ . | quote }}, port: http}
             periodSeconds: 5
@@ -88,13 +127,13 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: secret-key}}
             - name: UNIFIED_SECRET
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: unified_secret, optional: true}}
-            {{- if $handover.enabled }}
+            {{- if $legacy }}
             - name: EMAIL_SENDER
               valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: email_sender}}
             {{- end }}
             - name: EMAIL_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: email-password}}
-            {{- if $handover.enabled }}
+            {{- if $legacy }}
             {{- range $name, $key := dict "SMTP_HOST" "smtp_host" "SMTP_PORT" "smtp_port" }}
             - name: {{ $name }}
               valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: {{ $key }}}}
@@ -107,7 +146,7 @@ spec:
               valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: mongo_service}}
               {{- end }}
             {{- $remaining := dict "REDIS_HOST" "redis_host" }}
-            {{- if not $handover.enabled }}
+            {{- if not $legacy }}
             {{- $remaining = merge $remaining (dict "EMAIL_SENDER" "email_sender" "SMTP_HOST" "smtp_host" "SMTP_PORT" "smtp_port") }}
             {{- end }}
             {{- range $name, $key := $remaining }}
@@ -115,6 +154,8 @@ spec:
               valueFrom: {configMapKeyRef: {name: {{ $configName | quote }}, key: {{ $key }}}}
             {{- end }}
 ---
+{{ end -}}
+{{ end -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -129,4 +170,4 @@ spec:
       {{- end }}
       targetPort: {{ .Values.service.targetPort }}
   selector:
-    app: api
+    app: {{ ternary "api-standby" "api" (eq $stage "serving") }}
