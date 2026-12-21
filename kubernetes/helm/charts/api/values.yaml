@@ -80,6 +80,8 @@ gateway:
   gatewayClassName: kernelci-envoy
   serviceType: LoadBalancer
   replicas: 1
+  # Require at least two eligible nodes for multi-replica Envoy deployments.
+  spreadAcrossNodes: false
   http1Only: false
   redirectStatusCode: 301
   hostnames:

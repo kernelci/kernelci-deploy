@@ -405,6 +405,18 @@ Accepted traffic policies and HTTPRoutes. Check observed generations
 and the generated Services in `envoy-gateway-system`. Helm completion alone
 does not validate these resources.
 
+Check the node names of both ready proxies for each Gateway. Two replicas on
+one node share the same failure domain. On AKS 1.36 with Envoy Gateway v1.9,
+verify at least two eligible Linux nodes have capacity for each proxy pair.
+While both Services are still ClusterIP, use
+`kci_upgrade api --set gateway.spreadAcrossNodes=true`. Wait for the generated
+proxy Deployment to finish rolling, confirm two ready endpoints on distinct
+nodes and retest both listeners. Repeat for Pipeline. The setting is opt-in
+and affects only Gateways with more than one replica. It counts pods of each
+revision separately. With a single eligible node the second replica can remain
+Pending. If placement fails, set `gateway.spreadAcrossNodes=false` on the
+affected release and verify the original readiness before continuing.
+
 For an approved external preview, reserve **two separate temporary**
 Standard static IPs. Supply a private file per endpoint with a verified
 resource group and IP resource name. Omit the production DNS label.
