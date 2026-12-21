@@ -8,7 +8,8 @@ service, verified fallback, recovery deadline and a recorded go/no-go decision.
 | --- | --- | --- |
 | API ownership | Take over `Deployment/api` and `Service/api` with the existing pod template | Legacy Pipeline, stores, Ingresses and TLS |
 | API rollout | Pin the init containers and introduce readiness separately | Verified ownership revision, current NGINX routing and previous image pins |
-| Pipeline | Take over 11 Deployments and `Service/lava-callback` | Callback, external maps, Secrets and NGINX |
+| Pipeline ownership (optional) | Transfer 11 Deployments and `Service/lava-callback` in place | All ten workers, callback, external maps, Secrets and NGINX |
+| Pipeline rollout | Drain workers and adopt or upgrade the release | Callback, external maps, Secrets and NGINX |
 | Config | Change the mounted Pipeline files to a second, identical map | Original map and drained release revision |
 | Preview | Install shared infrastructure and test each Gateway | Both NGINX bindings and current TLS |
 | Traffic | Move the API first, then the callback in another window | Original public IPs, names, NGINX releases and valid TLS |
@@ -76,7 +77,7 @@ values="$private/$role.yaml"
 options=()
 if [[ "$role" == api ]]; then options+=(--ownership-only); fi
 python3 plan_adoption.py "$role" "${options[@]}" --context "$context" --output "$values"
-helm lint "charts/$role" -f "$values"
+helm lint "charts/$role" -n "$release" -f "$values"
 helm template "$release" "charts/$role" -n "$release" -f "$values" > "$private/$role-render.yaml"
 kci_helm install "$release" "charts/$role" -n "$release" -f "$values" \
   --take-ownership --dry-run=server --hide-secret > "$private/$role-plan.txt"
@@ -87,7 +88,7 @@ history. A Helm dry run cannot prove admission or controller reconciliation.
 Use the **generated file alone**. The profiles in `environments/kernelci-org/prod/migration`
 are planner inputs. The regular environment values include other image,
 storage and ACME choices. Expect exactly 2 API objects or 12 Pipeline objects.
-Only the backend runs in each initial render. The Service still selects the
+The default Pipeline plan runs only the callback. The Service still selects the
 legacy pods on 80 → 8000. Verify NGINX's existing port 8000 reference in the
 rehearsal, both EndpointSlices and actual HTTP traffic. Envoy uses Service
 port 80. Check trusted HTTPS from the Pipeline wait container and each new
@@ -111,14 +112,53 @@ the backend and NGINX continuously. After installation, match all recorded
 identities, both specs and the existing event stream. A successful Helm wait
 alone is insufficient. Keep all the window, backup and canary checks above.
 
+### Optional Pipeline ownership without draining
+
+After the API rollout passes, use this path in a separate approved Pipeline
+window if the workers must keep running. A scheduler can have pending work
+in memory even when Redis acknowledgements are current. Keep all deployment
+writers frozen and leave the callback, all ten workers, external config and
+NGINX running.
+
+First generate and retain the regular `role=pipeline` plan above for the
+later rollout. The planner requires unowned objects, so save both plans
+before the first install. Select the ownership plan for this window only.
+
+```bash
+role=pipeline
+release=kernelci-pipeline
+values="$private/pipeline-ownership.yaml"
+python3 plan_adoption.py pipeline --ownership-only --context "$context" --output "$values"
+helm lint charts/pipeline -n "$release" -f "$values"
+helm template "$release" charts/pipeline -n "$release" -f "$values" > "$private/pipeline-ownership-render.yaml"
+kci_helm install "$release" charts/pipeline -n "$release" -f "$values" \
+  --take-ownership --dry-run=server --hide-secret > "$private/pipeline-ownership-plan.txt"
+```
+
+Expect one replica per Deployment and the existing unnamed Service port.
+The plan preserves the legacy init tags and curl loop with TLS verification
+disabled. It records observed digests for the later rollout. A reschedule
+can still fetch a different image. Verify the tags and digests as for API.
+Do not change config while pod checksums are disabled.
+
+Repeat the API ownership checks for all 12 objects. Compare a metadata-only
+server dry run with one including the proposed spec and inherited Service
+allocation. Both specs must exactly match live. Deployment annotations may
+increase `generation`. Verify the controller observes it with the same
+ReplicaSet, pod and container IDs and restart counts. Recheck callback
+traffic, worker progress, outstanding jobs and subscriber acknowledgements.
+Stop after verifying ownership. Skip the drain and worker restart steps
+until the separately approved rollout.
+
 ### First install and recovery
 
-For Pipeline only, pause `trigger` first. Allow outstanding jobs to finish,
-keep the callback and result processing alive, record job IDs and verify
-queues. Then stop `monitor`, `closing`, `holdoff`, `timeout`, `pipeline-kcidb`,
-`tarball`, `scheduler-shell`, `scheduler-k8s` and `scheduler-lava`. Verify all
-ten worker pods have exited. Leave `lava-callback` running. Check that the
-approved plan still matches live state apart from the intentional drain.
+For the **regular Pipeline plan only**, pause `trigger` first. Allow
+outstanding jobs to finish, keep the callback and result processing alive,
+record job IDs and verify queues. Then stop `monitor`, `closing`, `holdoff`,
+`timeout`, `pipeline-kcidb`, `tarball`, `scheduler-shell`, `scheduler-k8s`
+and `scheduler-lava`. Verify all ten worker pods have exited. Leave
+`lava-callback` running. Check that the approved plan still matches live
+state apart from the intentional drain.
 
 ```bash
 kci_helm install "$release" "charts/$role" -n "$release" -f "$values" \
@@ -131,18 +171,19 @@ compare each affected UID with its backup. Preserve Helm history for review.
 A retry with existing history needs a reviewed upgrade from the saved plan.
 Never use `--take-ownership` on unrelated resources.
 
-* **API ownership only.** Leave the legacy Pipeline running. If both specs are
-  unchanged, reverse only the top-level metadata added to each affected object.
+* **API or Pipeline ownership only.** Leave the workers and callback running.
+  If all specs are unchanged, reverse only the top-level metadata added to
+  each affected object. Skip untouched objects after a partial failure.
   Check all original labels and annotations and all expected additions first.
   Preserve identical pre-existing keys. Guard each removal with JSON Patch
   tests of the saved UID and current `resourceVersion`. Preview with server
   dry-run, re-read before acting and verify the result. Stop for separate
   review if a spec changed or an object has unexpected partial markers.
-* **Pipeline.** Keep workers drained. Restore only the changed Deployments and
-  backend Service in place with the saved specs, labels and annotations,
-  current `resourceVersion` and original Service IP allocation. Restore the
-  prior ownership exactly. Keep workers at zero until the API and callback
-  pass. Restart individually and reconcile job IDs before resuming the trigger.
+* **Regular Pipeline install.** Keep workers drained. Restore only the changed
+  Deployments and backend Service in place with the saved specs, labels and
+  annotations, current `resourceVersion` and original Service IP allocation.
+  Restore the prior ownership exactly. Keep workers at zero until the API
+  and callback pass. Restart individually and reconcile job IDs before resuming the trigger.
 
 For later changes use the same chart commit, preserve values and retain
 enough history for every worker step. Before any rollback inspect the
@@ -193,7 +234,39 @@ recorded ownership revision and roll back to that exact revision with
 Verify Service ports and routing again. Stop before Pipeline or Gateway work
 until the API rollout has passed.
 
-### Resume workers after Pipeline adoption
+### Leave Pipeline ownership mode in a later window
+
+Skip this section for a regular first install. Refresh backups and verify the
+saved `pipeline.yaml`, chart, live specs, image pins and external references
+again. Stop on drift. Preview each upgrade with `--dry-run=server --hide-secret`
+and inspect the diff before applying it.
+
+1. Pause only the trigger with `kci_upgrade pipeline --set components.trigger.replicas=0`.
+   Wait for outstanding jobs, in-memory scheduler queues and result delivery
+   to drain. Reconcile job IDs and subscriber positions.
+2. With the trigger still paused, stop the remaining nine workers through
+   `kci_upgrade pipeline` using their individual replica settings. Only
+   replica counts should change. Verify all ten worker pods have exited.
+   Record this **drained ownership revision** for rollback.
+3. Use the saved regular plan to leave ownership mode. Do not flip
+   `ownershipOnly.enabled` with the running replica counts. Verify zero
+   workers, the pinned init images, trusted API wait and callback readiness.
+
+```bash
+pipeline_rollout=(kernelci-pipeline charts/pipeline -n kernelci-pipeline
+  --reset-values -f "$private/pipeline.yaml" --history-max 60 --wait --timeout 10m)
+kci_helm upgrade "${pipeline_rollout[@]}" --dry-run=server --hide-secret > "$private/pipeline-rollout-plan.txt"
+```
+
+This rollout replaces the callback pod. After approval, run
+`kci_helm upgrade "${pipeline_rollout[@]}"`. Check the Service allocation,
+callback via NGINX and receipt of actual results before starting workers.
+On failure keep workers drained and roll back to the recorded drained
+ownership revision. Rolling back to the initial running revision would
+start all workers, including the trigger. Recheck callback delivery and
+reconcile outstanding jobs before resuming.
+
+### Resume workers after the drained Pipeline rollout
 
 Verify callback health and the original `/config` mount. Start one worker at
 a time with a separate upgrade such as

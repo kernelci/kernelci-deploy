@@ -14,8 +14,10 @@ spec:
   template:
     metadata:
       labels: {app: pipeline-kcidb}
+      {{- if not (.Values.ownershipOnly | default dict).enabled }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      {{- end }}
     spec:
       initContainers:
         {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
