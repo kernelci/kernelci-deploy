@@ -123,6 +123,33 @@ class HelmMigrationTests(unittest.TestCase):
                     self.assertEqual(docs["BackendTrafficPolicy", "api-events"]["spec"]
                                      ["timeout"]["http"]["streamIdleTimeout"], "0s")
 
+    def test_envoy_node_spread_only_changes_the_proxy_pod(self):
+        for role in ("api", "pipeline"):
+            with self.subTest(role=role):
+                gateway = {"enabled": True}
+                baseline = self.render(role, {"gateway": gateway}, migration=True)
+                gateway["spreadAcrossNodes"] = True
+                result = self.render(role, {"gateway": gateway}, migration=True)
+                proxy = result["EnvoyProxy", role]["spec"]["provider"]["kubernetes"]
+                pod = proxy["envoyDeployment"]["pod"]
+                rule, = pod.pop("topologySpreadConstraints")
+                self.assertEqual(baseline, result)
+                self.assertEqual(rule, {
+                    "maxSkew": 1, "minDomains": 2,
+                    "topologyKey": "kubernetes.io/hostname",
+                    "whenUnsatisfiable": "DoNotSchedule",
+                    "nodeTaintsPolicy": "Honor",
+                    "matchLabelKeys": ["pod-template-hash"],
+                    "labelSelector": {"matchLabels": {
+                        "gateway.envoyproxy.io/owning-gateway-name": role,
+                        "gateway.envoyproxy.io/owning-gateway-namespace": "kernelci-" + role,
+                    }},
+                })
+                gateway["replicas"] = 1
+                single = self.render(role, {"gateway": gateway}, migration=True)
+                spec = single["EnvoyProxy", role]["spec"]["provider"]["kubernetes"]
+                self.assertNotIn("topologySpreadConstraints", spec["envoyDeployment"]["pod"])
+
     def test_no_implicit_azure_ip_on_migration(self):
         key = "service.beta.kubernetes.io/azure-pip-name"
         for role in ("api", "pipeline"):

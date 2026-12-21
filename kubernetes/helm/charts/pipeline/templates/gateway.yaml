@@ -32,6 +32,21 @@ spec:
         pod:
           nodeSelector:
             kubernetes.io/os: linux
+          {{- if and .Values.gateway.spreadAcrossNodes (gt (int .Values.gateway.replicas) 1) }}
+          topologySpreadConstraints:
+            - maxSkew: 1
+              minDomains: 2
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              nodeTaintsPolicy: Honor
+              # Count each rollout separately so old pods cannot mask a skew.
+              matchLabelKeys:
+                - pod-template-hash
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: pipeline
+                  gateway.envoyproxy.io/owning-gateway-namespace: {{ .Release.Namespace | quote }}
+          {{- end }}
       envoyService:
         type: {{ $serviceType }}
         {{- if eq $serviceType "LoadBalancer" }}
