@@ -513,23 +513,39 @@ previous valid Secret. Return traffic to NGINX if needed for legacy renewal.
 
 ## Hand over the updater last
 
-Reconcile reviewed environment values with the actual releases. Include
-the external stores, references, live pins, monitor, config names, issuer,
-TLS and IP settings. Reproduce exactly the approved files using
-[the include list](README.md#selecting-pipeline-configuration-files). `files: all`
-selects YAML only. Add reviewed explicit paths for templates, logging and
-public TOML defaults. Test the fresh checkout and guard against overlapping
-workers. The updater currently switches external Pipeline files to a
-chart-managed map. Leave it disabled until that transfer is approved.
+Keep Core's **Production deploy** workflow disabled. Merge the deployment
+tooling first, then the Core workflow that calls `deploy.sh check-update`
+and `deploy.sh update`. No running or queued legacy writer may remain.
 
-After review, remove `migrationMode` with a separate `kci_upgrade` setting
-`--set migrationMode=false` on each release. Verify only the ownership
-barrier changes. Switch Core to the Helm updater with the legacy writer
-disabled. Supervise the first update. On failure stop automation, inspect
-both release histories, pins, actual replicas and `updateTriggerReplicas`.
-Restore the affected revisions and config, verify the canary and restore
-the desired trigger count last. Keep the prior writer off while Helm owns
-the application objects.
+Review the installed values, including external stores, Secret references,
+pins, monitor, managed files, issuer, TLS and IP settings. Use the approved
+Pipeline revision and [ordered include list](README.md#selecting-pipeline-configuration-files)
+to reproduce the managed ConfigMap, including templates, logging and public
+TOML defaults. Finish any transfer from `pipelineConfig.existingConfigMap`
+before using the updater. Leave external environment and API maps in place.
+The environment files are bootstrap inputs. Never use `full` or `apply`
+to finish a migration.
+
+After sign-off, preview and apply `kci_upgrade api --set migrationMode=false`
+and then `kci_upgrade pipeline --set migrationMode=false` as separate changes.
+Verify that each removes only its migration annotation. Check both releases
+with `bash deploy.sh check-update` from this directory. Record the deployed
+revision pair, image digests, configuration revision and desired trigger
+count. Enable only the Helm-based Core workflow and supervise the first
+manual dispatch. Verify authenticated API reads, scheduling, a real callback
+and KCIDB delivery through a complete canary.
+
+If a check fails, stop new dispatches. Inspect `helm history` in both
+namespaces, the actual pods and `updateTriggerReplicas`. The first Pipeline
+upgrade records the paused revision with the old images, old files and
+`Recreate` for single-instance workers. If the worker update fails, roll
+back to that recorded paused revision and verify the callback. Restore
+the known-good API revision if affected. Avoid rolling straight back to
+an earlier revision that starts the trigger or overlaps consumers. Verify
+the restored configuration, endpoints and job processing before restoring
+the recorded trigger count and clearing `updateTriggerReplicas`. A failed
+or pending revision blocks the updater. Keep the legacy writer disabled
+while Helm owns the applications.
 
 Retire fallback resources individually only after sign-off, proven rebuild
 and renewal, at least one scheduling cycle, the proposed 48-hour observation

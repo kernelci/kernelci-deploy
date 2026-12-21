@@ -22,7 +22,8 @@ check_application_owner() {
     state="$(kubectl --context "$CONTEXT" -n "$namespace" get deployment "$name" \
         --ignore-not-found -o 'jsonpath={.metadata.name}|{.metadata.labels.app\.kubernetes\.io/managed-by}|{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.meta\.helm\.sh/release-namespace}|{.metadata.annotations.kernelci\.org/helm-migration}')" || return 1
     case "$state" in
-        ""|"$name|Helm|$release|$namespace|") return 0 ;;
+        "") [[ "${4:-}" != required ]] || config_error "Missing deployment $namespace/$name" ;;
+        "$name|Helm|$release|$namespace|") return 0 ;;
         *) config_error "Review ownership or ongoing migration of $namespace/$name. See AKS-MIGRATION.md" ;;
     esac
 }

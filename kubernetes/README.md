@@ -81,24 +81,11 @@ We will document the deployment process in more detail in the future.
 
 ### Updating the deployment
 
-To update the deployment, run the following command:
+Use the [Helm updater](helm/README.md#production-updates) for installed
+API and Pipeline releases. Complete the [AKS handoff](helm/AKS-MIGRATION.md#hand-over-the-updater-last)
+before enabling Core's production workflow. Verify API requests, a complete
+scheduling cycle and callback delivery after an update.
 
-```
-./api-production-update.sh
-```
-
-This script will update the deployment to the latest version of the services.
-This script does the following:
-
-- Pulls the latest versions of kernelci-core, kernelci-api, kernelci-pipeline
-repositories, build latest docker images, record their sha256sums and push them to the registry.
-- Update k8s manifests with the new sha256sums
-- Apply the new manifests to the cluster, so the new images are deployed
-- Upload new configuration files to the cluster (kernelci-pipeline/config as pipeline configmap)
-- Restart the pipeline service to apply the new configuration
-
-After production it is recommended to execute:
-`kubectl get pods -n kernelci-pipeline` and `kubectl get pods -n kernelci-api` to check if the pods are running correctly,
-not restarting and not in error state.
-
-After that you can check the services are running correctly by accessing the API and Pipeline services endpoints.
+The legacy `./api-production-update.sh` applies raw manifests. It refuses
+to run when either the API or callback Deployment has a Helm owner or
+migration marker. Keep it disabled throughout the handoff.

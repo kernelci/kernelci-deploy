@@ -5,6 +5,10 @@ migrationMode: false
 ownershipOnly:
   enabled: false
 
+# The updater opts in after adoption. Single-instance workers must not
+# have two consumers running at the same time during a replacement.
+recreateWorkers: false
+
 # Image used only by the scheduler credentials init containers.
 credentialsInit:
   image:

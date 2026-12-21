@@ -173,6 +173,23 @@ verify_deps() {
     fi
 }
 
+# Only installations which still use raw manifests may use this writer.
+check_legacy_target() {
+    local namespace=$1 name=$2 state
+    state=$(kubectl --context="$CONTEXT" -n "$namespace" get deployment "$name" \
+        -o 'jsonpath={.metadata.name}|{.metadata.labels.app\.kubernetes\.io/managed-by}|{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.meta\.helm\.sh/release-namespace}|{.metadata.annotations.kernelci\.org/helm-migration}') || exit 1
+    if [[ "$state" != "$name||||" ]]; then
+        echo "Refusing legacy update of $namespace/$name. See helm/AKS-MIGRATION.md" >&2
+        exit 1
+    fi
+}
+
+check_legacy_targets() {
+    check_legacy_target kernelci-api api
+    check_legacy_target kernelci-pipeline lava-callback
+}
+
+check_legacy_targets
 verify_deps
 install_deps
 
@@ -195,6 +212,7 @@ echo "SHA256 API: $SHA256_KERNELCI_API CREATED: $(fetch_age_docker_image kernelc
 echo "SHA256 PIPELINE: $SHA256_KERNELCI_PIPELINE CREATED: $(fetch_age_docker_image kernelci/kernelci pipeline)"
 echo "SHA256 LAVA: $SHA256_KERNELCI_LAVA CREATED: $(fetch_age_docker_image kernelci/kernelci lava-callback)"
 
+check_legacy_targets
 echo "Updating configs"
 update_configs
 
