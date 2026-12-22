@@ -108,6 +108,7 @@ esac
                      {"PIPELINE_STATUS": self.status(p, "pending-upgrade")},
                      {"PIPELINE_STATUS": self.status(p, migrationMode=True)},
                      {"API_STATUS": self.status("kernelci-api", migrationStandby="warm")},
+                     {"API_STATUS": self.status("kernelci-api", ownershipOnly={"enabled": True})},
                      {"PIPELINE_STATUS": self.status(p, ownershipOnly={"enabled": True})},
                      {"PIPELINE_STATUS": self.status(p, pipelineConfig={"existingConfigMap": "legacy"})}):
             with self.subTest(case=case):
@@ -118,6 +119,15 @@ esac
         result = self.invoke("check-update")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Current kernelci-pipeline revision 12", result.stdout)
+        self.assertNotIn("upgrade ", self.calls.read_text())
+
+    def test_check_update_accepts_completed_handoff_settings(self):
+        result = self.invoke(
+            "check-update",
+            API_STATUS=self.status("kernelci-api", ownershipOnly={
+                "enabled": False, "restartedAt": "2026-01-01T00:00:00Z"}),
+            PIPELINE_STATUS=self.status("kernelci-pipeline", ownershipOnly={"enabled": False}))
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("upgrade ", self.calls.read_text())
 
     def test_rejected_input_or_preview_never_pauses_the_trigger(self):
