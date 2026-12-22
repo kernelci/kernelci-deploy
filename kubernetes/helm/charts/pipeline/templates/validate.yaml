@@ -1,39 +1,7 @@
-{{- /* The planner also checks every rendered spec against the live object. */ -}}
-{{- $handover := .Values.ownershipOnly | default dict -}}
-{{- if and (hasKey $handover "enabled") (not (kindIs "bool" $handover.enabled)) -}}
-{{- fail "ownershipOnly.enabled must be a boolean" -}}
-{{- end -}}
-{{- if $handover.enabled -}}
-{{- $v := .Values -}}
-{{- if or (ne .Release.Namespace "kernelci-pipeline")
-          (ne $v.migrationMode true) (ne $v.gateway.enabled false) (ne $v.gateway.certificate.create false)
-          (ne $v.pipelineConfig.existingConfigMap "pipeline-configmap") $v.pipelineConfig.files
-          (ne $v.pipelineConfig.mountAtWorkdir false) (ne $v.environment.existingConfigMap "kernelci-pipeline-env")
-          $v.environment.kcidbRest $v.environment.kcidbRestSecretKey
-          (ne $v.secrets.apiToken "kernelci-api-token") (ne $v.secrets.pipeline "pipeline-secrets")
-          (ne $v.secrets.kubernetesCredentials "k8scredentials")
-          (ne $v.waitForApi.url "https://kernelci-api.westus3.cloudapp.azure.com/")
-          (ne $v.components.monitor.enabled true) (ne (index $v.components "scheduler-shell").waitForApi false)
-          (ne $v.lavaCallback.enabled true) (ne (toString $v.lavaCallback.replicas) "1") $v.lavaCallback.readinessPath -}}
-{{- fail "ownershipOnly requires the AKS Pipeline migration profile with the legacy callback and external config" -}}
-{{- end -}}
-{{- if or (not (regexMatch "^curlimages/curl:latest@sha256:[0-9a-f]{64}$" $v.waitForApi.image))
-          (ne $v.credentialsInit.image.repository "kernelci/kernelci")
-          (not (regexMatch "^pipeline@sha256:[0-9a-f]{64}$" $v.credentialsInit.image.tag))
-          (ne $v.credentialsInit.image.pullPolicy "Always") -}}
-{{- fail "ownershipOnly requires the observed init digests from plan_adoption.py" -}}
-{{- end -}}
-{{- /* A subsequent, deliberate drain starts with trigger and keeps the callback up. */ -}}
-{{- $draining := and .Release.IsUpgrade (eq (toString $v.components.trigger.replicas) "0") -}}
-{{- range $name, $component := $v.components -}}
-{{- $tag := ternary "lava-callback" "pipeline" (eq $name "lava-callback") -}}
-{{- if or (ne $component.image.repository "kernelci/kernelci") (ne $component.image.pullPolicy "Always")
-          (not (regexMatch (printf "^%s@sha256:[0-9a-f]{64}$" $tag) $component.image.tag)) -}}
-{{- fail (printf "ownershipOnly requires the observed %s image digest" $name) -}}
-{{- end -}}
-{{- if and (ne $name "lava-callback") (ne (toString $component.replicas) "1")
-           (not (and $draining (eq (toString $component.replicas) "0"))) -}}
-{{- fail "ownershipOnly requires one replica per worker on install. Drain trigger first on upgrade." -}}
-{{- end -}}
+{{- /* Upgrades may reuse disabled settings from the original AKS handoff. */ -}}
+{{- if hasKey .Values "ownershipOnly" -}}
+{{- $old := .Values.ownershipOnly -}}
+{{- if or (not (kindIs "map" $old)) (not (kindIs "bool" $old.enabled)) $old.enabled -}}
+{{- fail "ownershipOnly is retired. Complete any in-progress adoption with its original chart and runbook." -}}
 {{- end -}}
 {{- end -}}

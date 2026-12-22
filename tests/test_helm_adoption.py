@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -79,29 +80,6 @@ def legacy(role):
     return objects
 
 
-def exact_legacy_pipeline():
-    objects = legacy("pipeline")
-    for obj in objects:
-        if obj["kind"] != "Deployment" or "spec" not in obj:
-            continue
-        template = obj["spec"]["template"]
-        template["metadata"].pop("annotations")
-        pod = template["spec"]
-        main, = pod["containers"]
-        main.pop("ports", None)
-        if obj["metadata"]["name"] == "tarball":
-            for items in (pod["volumes"], main["volumeMounts"]):
-                items[1], items[2] = items[2], items[1]
-        for init in pod["initContainers"]:
-            if init["name"] == "wait-for-api":
-                init["command"] = [
-                    "sh", "-c", "until curl --fail --silent --insecure "
-                    "https://kernelci-api.westus3.cloudapp.azure.com/; do\n"
-                    '  echo "Waiting for API endpoint..."; sleep 5;\ndone\n',
-                ]
-    return objects
-
-
 @unittest.skipUnless(shutil.which("helm"), "Helm required")
 @patch.dict(os.environ, {"KUBECONFIG": os.devnull})
 class AdoptionTests(unittest.TestCase):
@@ -128,116 +106,51 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(planner.named(api["env"])["MONGO_SERVICE"]["valueFrom"],
                          {"configMapKeyRef": {"name": "kernelci-api-config", "key": "mongo_service"}})
 
-    def exact_legacy_api(self, restarted_at="2026-01-01T00:00:00+00:00"):
-        objects = legacy("api")
-        dep, = [o for o in objects if o["kind"] == "Deployment" and o["metadata"]["name"] == "api"]
-        template = dep["spec"]["template"]
-        if restarted_at:
-            template["metadata"]["annotations"] = {"kubectl.kubernetes.io/restartedAt": restarted_at}
-        else:
-            template["metadata"].pop("annotations")
-        api, = template["spec"]["containers"]
-        api["ports"][0].pop("name")
-        order = ["SECRET_KEY", "UNIFIED_SECRET", "EMAIL_SENDER", "EMAIL_PASSWORD",
-                 "SMTP_HOST", "SMTP_PORT", "MONGO_SERVICE", "REDIS_HOST"]
-        api["env"].sort(key=lambda v: order.index(v["name"]))
-        return objects, dep
+    def test_retired_planner_option_fails_before_cluster_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "handoff.yaml"
+            for role in ("api", "pipeline"):
+                with self.subTest(role=role):
+                    result = subprocess.run(
+                        [sys.executable, str(HELM / "plan_adoption.py"), role,
+                         "--context", "example", "--ownership-only", "--output", str(output)],
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--ownership-only", result.stderr)
+                    self.assertFalse(output.exists())
 
-    def test_ownership_only_preserves_legacy_specs_and_keeps_observed_wait_digest(self):
-        for stamp in ("", "2026-01-01T00:00:00Z", "2026-01-01T02:00:00+02:00"):
-            with self.subTest(stamp=stamp):
-                objects, dep = self.exact_legacy_api(stamp)
-                before = deepcopy(objects)
-                values = planner.plan("api", objects, ownership_only=True)
-                self.assertEqual(before, objects)
-                self.assertEqual(values["waitImage"], "busybox@" + DIGEST)
-                self.assertEqual(values["ownershipOnly"], {"enabled": True, "restartedAt": stamp})
-                docs = planner.render("api", values)
-                self.assertEqual(len(docs), 2)
-                for doc in docs:
-                    original = next(o for o in objects if o["kind"] == doc["kind"]
-                                    and o["metadata"]["name"] == "api")
-                    self.assertEqual(planner.api_spec(doc["kind"], original["spec"]),
-                                     planner.api_spec(doc["kind"], doc["spec"]))
-                # The next step is a deliberate rollout with the saved digest and readiness probe.
-                values.update(ownershipOnly={"enabled": False}, readinessPath="/latest/")
-                rollout, = [o for o in planner.render("api", values) if o["kind"] == "Deployment"]
-                pod = rollout["spec"]["template"]["spec"]
-                self.assertEqual(pod["containers"][0]["readinessProbe"]["httpGet"]["path"], "/latest/")
-                self.assertTrue(all(c["image"] == values["waitImage"] for c in pod["initContainers"]))
+    def test_completed_handoff_values_do_not_change_resources(self):
+        for role in ("api", "pipeline"):
+            with self.subTest(role=role):
+                values = planner.plan(role, legacy(role))
+                self.assertNotIn("ownershipOnly", values)
+                expected = planner.render(role, values)
+                old = {"enabled": False}
+                if role == "api":
+                    old["restartedAt"] = "2026-01-01T00:00:00Z"
+                self.assertEqual(planner.render(role, {**values, "ownershipOnly": old}),
+                                 expected)
 
-    def test_ownership_only_refuses_drift_without_exporting_live_fields(self):
-        objects, deployment = self.exact_legacy_api()
-        for case in ("annotation", "restart", "order", "wait", "port", "extra", "probe",
-                     "resources", "strategy", "service", "pull", "label", "lifecycle"):
-            with self.subTest(case=case):
-                items, dep = deepcopy((objects, deployment))
-                template = dep["spec"]["template"]
-                container = template["spec"]["containers"][0]
-                if case == "annotation":
-                    template["metadata"]["annotations"]["unknown"] = "must-not-leak"
-                elif case == "restart":
-                    template["metadata"]["annotations"]["kubectl.kubernetes.io/restartedAt"] = "must-not-leak"
-                elif case == "order":
-                    container["env"].reverse()
-                elif case == "wait":
-                    template["spec"]["initContainers"][0]["image"] = "busybox@" + DIGEST
-                elif case == "port":
-                    container["ports"][0]["name"] = "http"
-                elif case == "extra":
-                    container["env"].append({"name": "CUSTOM", "value": "must-not-leak"})
-                elif case == "probe":
-                    container["readinessProbe"] = {"tcpSocket": {"port": 8000}}
-                elif case == "resources":
-                    container["resources"]["requests"]["cpu"] = "1"
-                elif case == "strategy":
-                    dep["spec"]["minReadySeconds"] = 30
-                elif case == "service":
-                    next(o for o in items if o["kind"] == "Service")["spec"]["ports"][0]["name"] = "http"
-                elif case == "pull":
-                    template["spec"]["initContainers"][0]["imagePullPolicy"] = "Never"
-                elif case == "label":
-                    template["metadata"]["labels"]["extra"] = "must-not-leak"
-                elif case == "lifecycle":
-                    container["lifecycle"] = {"preStop": {"exec": {"command": ["must-not-leak"]}}}
-                with self.assertRaises(ValueError) as err:
-                    planner.plan("api", items, ownership_only=True)
-                self.assertNotIn("must-not-leak", str(err.exception))
+    def test_retired_mode_cannot_silently_roll_workloads(self):
+        for role in ("api", "pipeline"):
+            values = planner.plan(role, legacy(role))
+            for old in ({"enabled": True}, {"enabled": "false"}, {}, True):
+                with self.subTest(role=role, old=old):
+                    result = subprocess.run(
+                        ["helm", "template", "kernelci-" + role, str(HELM / "charts" / role),
+                         "--namespace", "kernelci-" + role, "--is-upgrade", "--values", "-"],
+                        input=yaml.safe_dump({**values, "ownershipOnly": old}),
+                        text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("ownershipOnly is retired", result.stderr)
 
-    def test_ownership_only_keeps_existing_metadata(self):
-        objects, dep = self.exact_legacy_api()
-        service, = [obj for obj in objects if obj["kind"] == "Service"]
-        dep["metadata"]["labels"] = {"app": "api", "team": "example"}
-        planner.plan("api", objects, ownership_only=True)
-        for obj, field, key in ((dep, "annotations", "kernelci.org/helm-migration"),
-                                (service, "labels", "app.kubernetes.io/part-of")):
-            with self.subTest(key=key):
-                obj["metadata"][field] = {key: "must-not-leak"}
-                with self.assertRaises(ValueError) as err:
-                    planner.plan("api", objects, ownership_only=True)
-                self.assertNotIn("must-not-leak", str(err.exception))
-                del obj["metadata"][field]
-
-    def test_api_ownership_rejects_unsafe_flags_and_config_planning(self):
-        with self.assertRaises(ValueError):
-            planner.plan("config", [], ownership_only=True)
-        original = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
-        for override in ({"ownershipOnly": {"enabled": "false"}},
-                         {"migrationMode": False}, {"migrationMode": "false"},
-                         {"replicaCount": 2}, {"replicaCount": 1.2}, {"mongo": {"enabled": True}},
-                         {"redis": {"enabled": True}}, {"gateway": {"enabled": True}},
-                         {"issuer": {"enabled": True}}, {"readinessPath": "/latest/"},
-                         {"waitImage": "busybox"}, {"image": {"tag": "api"}},
-                         {"config": {"existingConfigMap": "", "mongoService": "mongodb://test"}}):
-            with self.subTest(override=override), self.assertRaises(ValueError):
-                planner.render("api", {**original, **override})
+    def protected_api(self):
+        return {**planner.plan("api", legacy("api")), "useRolloutDelays": True}
 
     def test_api_standby_switches_only_the_service_selector(self):
-        owner = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
-        rolled = {**owner, "ownershipOnly": {"enabled": False},
-                  "readinessPath": "/latest/", "useRolloutDelays": True}
+        values = self.protected_api()
 
-        def resources(values, stage):
+        def resources(stage):
             docs = planner.render("api", {**values, "migrationStandby": stage})
             result = {(obj["kind"], obj["metadata"]["name"]): obj for obj in docs}
             self.assertEqual(len(result), len(docs))
@@ -252,25 +165,16 @@ class AdoptionTests(unittest.TestCase):
         main = ("Deployment", "api")
         extra = ("Deployment", "api-standby")
         service = ("Service", "api")
-        original = resources(owner, "disabled")
-        warm = resources(owner, "warm")
-        serving = resources(owner, "serving")
-        replaced = resources(rolled, "serving")
-        returned = resources(rolled, "warm")
-        final = resources(rolled, "disabled")
+        original = resources("disabled")
+        warm = resources("warm")
+        serving = resources("serving")
         self.assertEqual(set(original), {main, service})
-        self.assertEqual(set(final), {main, service})
         self.assertEqual(warm, {**original, extra: warm[extra]})
         self.assertEqual(serving, switched(warm))
-        self.assertEqual(replaced, switched(returned))
-        self.assertEqual(returned, {**final, extra: warm[extra]})
-        self.assertEqual(serving[extra], replaced[extra])
         self.assertEqual(original[service]["spec"]["selector"], {"app": "api"})
-        self.assertEqual(final[service]["spec"]["selector"], {"app": "api"})
-        self.assertEqual(final[service]["spec"]["ports"],
+        self.assertEqual(original[service]["spec"]["ports"],
                          [{"port": 80, "targetPort": 8000, "name": "http"}])
-        self.assertNotIn("minReadySeconds", warm[main]["spec"])
-        for dep in (warm[extra], final[main]):
+        for dep in (warm[extra], original[main]):
             spec = dep["spec"]
             labels = {"app": dep["metadata"]["name"]}
             self.assertEqual(spec["selector"], {"matchLabels": labels})
@@ -282,26 +186,24 @@ class AdoptionTests(unittest.TestCase):
             container, = pod["containers"]
             self.assertEqual(container["lifecycle"], {"preStop": {"sleep": {"seconds": 10}}})
             self.assertEqual(container["readinessProbe"]["httpGet"], {"path": "/latest/", "port": "http"})
-            self.assertTrue(all(c["image"] == owner["waitImage"] for c in pod["initContainers"]))
-        self.assertEqual(warm[extra]["spec"]["template"]["spec"], final[main]["spec"]["template"]["spec"])
+            self.assertTrue(all(c["image"] == values["waitImage"] for c in pod["initContainers"]))
+        self.assertEqual(warm[extra]["spec"]["template"]["spec"], original[main]["spec"]["template"]["spec"])
 
     def test_api_standby_upgrade_requires_the_live_route(self):
-        owner = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
+        values = self.protected_api()
         # A client-only upgrade preview cannot validate the selected backend.
         for stage in ("warm", "serving"):
             with self.subTest(stage=stage):
                 result = subprocess.run(
                     ["helm", "template", "kernelci-api", str(HELM / "charts/api"),
                      "--namespace", "kernelci-api", "--is-upgrade", "--values", "-"],
-                    input=yaml.safe_dump({**owner, "migrationStandby": stage}),
+                    input=yaml.safe_dump({**values, "migrationStandby": stage}),
                     text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("--dry-run=server", result.stderr)
 
     def test_api_standby_rejects_incompatible_profiles(self):
-        owner = planner.plan("api", self.exact_legacy_api()[0], ownership_only=True)
-        target = {**owner, "migrationStandby": "serving", "ownershipOnly": {"enabled": False},
-                  "readinessPath": "/latest/", "useRolloutDelays": True}
+        target = {**self.protected_api(), "migrationStandby": "serving"}
         for override in ({"migrationStandby": "serve"}, {"migrationStandby": False},
                          {"migrationMode": False}, {"migrationMode": "false"}, {"replicaCount": 2},
                          {"gateway": {"enabled": True}}, {"redis": {"enabled": True}},
@@ -314,135 +216,8 @@ class AdoptionTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 planner.render("api", {**target, **override})
         with self.assertRaises(ValueError):
-            planner.render("api", {**owner, "migrationStandby": "warm", "useRolloutDelays": True})
-
-    def test_pipeline_ownership_preserves_every_spec_and_the_drained_plan(self):
-        objects = exact_legacy_pipeline()
-        for doc in objects:
-            if doc["kind"] == "Service":
-                doc["spec"].update(clusterIP="10.0.0.1", clusterIPs=["10.0.0.1"],
-                                   ipFamilies=["IPv4"], ipFamilyPolicy="SingleStack")
-            if doc["kind"] != "Deployment" or "spec" not in doc:
-                continue
-            pod = doc["spec"]["template"]["spec"]
-            for volume in pod["volumes"]:
-                for source in ("secret", "configMap"):
-                    if source in volume:
-                        volume[source]["defaultMode"] = 420
-            for c in pod["initContainers"]:
-                c["imagePullPolicy"] = "Always"
-            if "livenessProbe" in pod["containers"][0]:
-                pod["containers"][0]["livenessProbe"]["successThreshold"] = 1
-        original = deepcopy(objects)
-        normal = planner.plan("pipeline", objects)
-        values = planner.plan("pipeline", objects, ownership_only=True)
-        self.assertEqual(objects, original)
-        self.assertEqual(values["waitForApi"]["image"], "curlimages/curl:latest@" + DIGEST)
-        self.assertEqual(values["credentialsInit"]["image"]["tag"], "pipeline@" + DIGEST)
-        docs = planner.render("pipeline", values)
-        self.assertEqual(len(docs), 12)
-        for doc in docs:
-            kind, name = doc["kind"], doc["metadata"]["name"]
-            live = next(o for o in original if o["kind"] == kind and o["metadata"]["name"] == name)
-            self.assertEqual(planner.api_spec(kind, live["spec"]), planner.api_spec(kind, doc["spec"]))
-            if kind == "Deployment":
-                self.assertEqual(doc["spec"]["replicas"], 1)
-            else:
-                self.assertNotIn("clusterIP", doc["spec"])
-        self.assertEqual(values.pop("ownershipOnly"), {"enabled": True})
-        values["lavaCallback"]["readinessPath"] = "/"
-        for name in WORKERS:
-            values["components"][name]["replicas"] = 0
-        self.assertEqual(values, normal)
-
-    def test_pipeline_ownership_rejects_live_drift(self):
-        original = exact_legacy_pipeline()
-        for case in ("command", "pull", "image", "order", "mount", "annotation", "port",
-                     "service", "selector", "probe", "env", "permissions", "metadata", "scale"):
-            with self.subTest(case=case):
-                items = deepcopy(original)
-                docs = {(d["kind"], d["metadata"]["name"]): d for d in items}
-                dep = docs["Deployment", "scheduler-k8s"]
-                template = dep["spec"]["template"]
-                pod = template["spec"]
-                callback = docs["Deployment", "lava-callback"]["spec"]["template"]["spec"]
-                if case == "command":
-                    pod["initContainers"][0]["command"][-1] += "must-not-leak"
-                elif case == "pull":
-                    pod["initContainers"][0]["imagePullPolicy"] = "Never"
-                elif case == "image":
-                    pod["initContainers"][1]["image"] += "@" + DIGEST
-                elif case == "order":
-                    docs["Deployment", "tarball"]["spec"]["template"]["spec"]["volumes"].reverse()
-                elif case == "mount":
-                    pod["containers"][0]["volumeMounts"].reverse()
-                elif case == "annotation":
-                    template["metadata"]["annotations"] = {"custom": "must-not-leak"}
-                elif case == "port":
-                    callback["containers"][0]["ports"] = [{"containerPort": 8000}]
-                elif case == "service":
-                    docs["Service", "lava-callback"]["spec"]["ports"][0]["name"] = "http"
-                elif case == "selector":
-                    dep["spec"]["selector"]["matchLabels"]["app"] = "other"
-                elif case == "probe":
-                    pod["containers"][0]["livenessProbe"]["successThreshold"] = 2
-                elif case == "env":
-                    callback["containers"][0]["env"].reverse()
-                elif case == "permissions":
-                    pod["volumes"][0]["secret"]["defaultMode"] = 256
-                elif case == "metadata":
-                    dep["metadata"]["labels"] = {"app.kubernetes.io/part-of": "must-not-leak"}
-                elif case == "scale":
-                    dep["spec"]["replicas"] = 0
-                with self.assertRaises(ValueError) as err:
-                    planner.plan("pipeline", items, ownership_only=True)
-                self.assertNotIn("must-not-leak", str(err.exception))
-
-    def test_pipeline_ownership_rejects_unsafe_overrides(self):
-        original = planner.plan("pipeline", exact_legacy_pipeline(), ownership_only=True)
-        for path, value in (("ownershipOnly.enabled", "false"), ("migrationMode", False),
-                            ("migrationMode", "false"), ("gateway.enabled", True),
-                            ("gateway.certificate.create", True), ("pipelineConfig.mountAtWorkdir", True),
-                            ("pipelineConfig.existingConfigMap", "other"), ("environment.existingConfigMap", "other"),
-                            ("environment.kcidbRestSecretKey", "override"), ("secrets.apiToken", "other"),
-                            ("components.monitor.enabled", False), ("components.scheduler-shell.waitForApi", True),
-                            ("components.trigger.replicas", 0), ("components.monitor.replicas", 0),
-                            ("components.trigger.replicas", 1.2), ("components.tarball.image.tag", "pipeline"),
-                            ("credentialsInit.image.tag", "pipeline"), ("waitForApi.image", "curlimages/curl:latest"),
-                            ("waitForApi.url", "https://example.org/"), ("lavaCallback.readinessPath", "/"),
-                            ("lavaCallback.enabled", False), ("lavaCallback.replicas", 0)):
-            with self.subTest(path=path, value=value), self.assertRaises(ValueError):
-                values = deepcopy(original)
-                node = values
-                *keys, field = path.split(".")
-                for key in keys:
-                    node = node.setdefault(key, {})
-                node[field] = value
-                planner.render("pipeline", values)
-
-    def test_pipeline_ownership_allows_a_later_trigger_first_drain(self):
-        values = planner.plan("pipeline", exact_legacy_pipeline(), ownership_only=True)
-        original = planner.render("pipeline", values)
-
-        def upgrade():
-            raw = planner.command(["helm", "template", "kernelci-pipeline", str(HELM / "charts/pipeline"),
-                                   "-n", "kernelci-pipeline", "--is-upgrade", "-f", "-"],
-                                  stdin=yaml.safe_dump(values))
-            return [d for d in yaml.safe_load_all(raw) if d]
-
-        values["components"]["monitor"]["replicas"] = 0
-        with self.assertRaises(ValueError):
-            upgrade()
-        values["components"]["monitor"]["replicas"] = 1
-        for name in ["trigger", *sorted(WORKERS - {"trigger"})]:
-            values["components"][name]["replicas"] = 0
-            next(d for d in original if d["metadata"]["name"] == name)["spec"]["replicas"] = 0
-            if name == "trigger":
-                self.assertEqual(upgrade(), original)
-        self.assertEqual(upgrade(), original)
-        values["components"]["monitor"]["replicas"] = 2
-        with self.assertRaises(ValueError):
-            upgrade()
+            planner.render("api", {**target, "migrationStandby": "warm",
+                                   "ownershipOnly": {"enabled": True}})
 
     def test_callback_only_and_exact_legacy_config_mounts(self):
         deployments = self.planned("pipeline")

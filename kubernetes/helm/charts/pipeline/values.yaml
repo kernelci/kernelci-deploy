@@ -1,10 +1,6 @@
 # Set by plan_adoption.py during the phased handover.
 migrationMode: false
 
-# Temporary AKS adoption only. Use the checked output of plan_adoption.py.
-ownershipOnly:
-  enabled: false
-
 # The updater opts in after adoption. Single-instance workers must not
 # have two consumers running at the same time during a replacement.
 recreateWorkers: false

@@ -4,12 +4,22 @@
 production decision. Run **one window at a time**. End each window with a working
 service, verified fallback, recovery deadline and a recorded go/no-go decision.
 
+**Already running under Helm?** Skip first adoption. For routine updates see
+[the Helm updater](README.md#production-updates) and the
+[handoff checks](#hand-over-the-updater-last). Retain the release history.
+
+The temporary `--ownership-only` planner option has been retired. If an
+existing release still has `ownershipOnly.enabled=true`, finish that
+handoff or recover it using the chart and runbook from the same commit.
+The [last handoff guide](https://github.com/kernelci/kernelci-deploy/blob/eff6928846e1d5e986f778dd2837588d77ff1fb2/kubernetes/helm/AKS-MIGRATION.md)
+documents the staged single-pod replacement and the worker drain.
+Do not clear the flag to bypass the guard. This can replace the API or
+restart workers with in-flight jobs. A saved `enabled: false` is harmless.
+
 | Window | Change | Keep available |
 | --- | --- | --- |
-| API ownership | Take over `Deployment/api` and `Service/api` with the existing pod template | Legacy Pipeline, stores, Ingresses and TLS |
-| API rollout | Pin the init containers and introduce readiness separately | Verified ownership revision, current NGINX routing and previous image pins |
-| Pipeline ownership (optional) | Transfer 11 Deployments and `Service/lava-callback` in place | All ten workers, callback, external maps, Secrets and NGINX |
-| Pipeline rollout | Drain workers and adopt or upgrade the release | Callback, external maps, Secrets and NGINX |
+| API | Adopt and roll `Deployment/api` and adopt `Service/api` | Legacy Pipeline, stores, Ingresses and TLS |
+| Pipeline | Drain workers, then adopt 11 Deployments and `Service/lava-callback` | Callback routing, external maps, Secrets and NGINX |
 | Config | Change the mounted Pipeline files to a second, identical map | Original map and drained release revision |
 | Preview | Install shared infrastructure and test each Gateway | Both NGINX bindings and current TLS |
 | Traffic | Move the API first, then the callback in another window | Original public IPs, names, NGINX releases and valid TLS |
@@ -74,9 +84,7 @@ the API signing keys and the KCIDB endpoint. Stage any missing keys additively.
 role=api
 release=kernelci-$role
 values="$private/$role.yaml"
-options=()
-if [[ "$role" == api ]]; then options+=(--ownership-only); fi
-python3 plan_adoption.py "$role" "${options[@]}" --context "$context" --output "$values"
+python3 plan_adoption.py "$role" --context "$context" --output "$values"
 helm lint "charts/$role" -n "$release" -f "$values"
 helm template "$release" "charts/$role" -n "$release" -f "$values" > "$private/$role-render.yaml"
 kci_helm install "$release" "charts/$role" -n "$release" -f "$values" \
@@ -94,65 +102,22 @@ rehearsal, both EndpointSlices and actual HTTP traffic. Envoy uses Service
 port 80. Check trusted HTTPS from the Pipeline wait container and each new
 readiness probe before using it.
 
-### Start with API ownership only
-
-The API option above preserves the single legacy pod, including its unnamed
-port, environment order, restart annotation and mutable `busybox` init images.
-The file also records the observed init digest for the next window. No readiness
-probe or checksum is added to this first pod template. A rescheduled pod can
-still pull a changed tag. Check the tag against the saved digest and the
-availability of the exact images before proceeding. The default API planner
-without this flag includes a rollout. Stop if the legacy shape differs.
-
-Before installing, compare the server-admitted spec with the saved live spec
-for both objects, including allocated Service fields. Only the expected
-top-level labels and annotations may change. Record ReplicaSet, pod and
-container IDs, restart counts, Service IPs and ready endpoints. Probe both
-the backend and NGINX continuously. After installation, match all recorded
-identities, both specs and the existing event stream. A successful Helm wait
-alone is insufficient. Keep all the window, backup and canary checks above.
-
-### Optional Pipeline ownership without draining
-
-After the API rollout passes, use this path in a separate approved Pipeline
-window if the workers must keep running. A scheduler can have pending work
-in memory even when Redis acknowledgements are current. Keep all deployment
-writers frozen and leave the callback, all ten workers, external config and
-NGINX running.
-
-First generate and retain the regular `role=pipeline` plan above for the
-later rollout. The planner requires unowned objects, so save both plans
-before the first install. Select the ownership plan for this window only.
-
-```bash
-role=pipeline
-release=kernelci-pipeline
-values="$private/pipeline-ownership.yaml"
-python3 plan_adoption.py pipeline --ownership-only --context "$context" --output "$values"
-helm lint charts/pipeline -n "$release" -f "$values"
-helm template "$release" charts/pipeline -n "$release" -f "$values" > "$private/pipeline-ownership-render.yaml"
-kci_helm install "$release" charts/pipeline -n "$release" -f "$values" \
-  --take-ownership --dry-run=server --hide-secret > "$private/pipeline-ownership-plan.txt"
-```
-
-Expect one replica per Deployment and the existing unnamed Service port.
-The plan preserves the legacy init tags and curl loop with TLS verification
-disabled. It records observed digests for the later rollout. A reschedule
-can still fetch a different image. Verify the tags and digests as for API.
-Do not change config while pod checksums are disabled.
-
-Repeat the API ownership checks for all 12 objects. Compare a metadata-only
-server dry run with one including the proposed spec and inherited Service
-allocation. Both specs must exactly match live. Deployment annotations may
-increase `generation`. Verify the controller observes it with the same
-ReplicaSet, pod and container IDs and restart counts. Recheck callback
-traffic, worker progress, outstanding jobs and subscriber acknowledgements.
-Stop after verifying ownership. Skip the drain and worker restart steps
-until the separately approved rollout.
-
 ### First install and recovery
 
-For the **regular Pipeline plan only**, pause `trigger` first. Allow
+**API.** The regular plan pins init images and adds readiness. It replaces the
+single pod on first install. An existing pod cannot acquire a pre-stop hook
+in place. NGINX can still send requests to the terminating pod. Rehearse the
+interruption and recovery before approving downtime. If traffic must remain
+continuous, stop here and plan a separate staged handoff.
+
+Keep the API image, signing keys, database, Redis, Ingress and Service IP
+unchanged. A new API process loses its in-memory subscription handles.
+Check that Redis covers every saved subscriber acknowledgement and highest
+event ID. Verify reconnect with stable subscriber IDs, unacknowledged event
+replay, writes and actual job receipts before and after the change. Stop on
+a sequence regression and reconcile with consumer owners.
+
+**Pipeline.** Pause `trigger` first. Allow
 outstanding jobs to finish, keep the callback and result processing alive,
 record job IDs and verify queues. Then stop `monitor`, `closing`, `holdoff`,
 `timeout`, `pipeline-kcidb`, `tarball`, `scheduler-shell`, `scheduler-k8s`
@@ -171,19 +136,11 @@ compare each affected UID with its backup. Preserve Helm history for review.
 A retry with existing history needs a reviewed upgrade from the saved plan.
 Never use `--take-ownership` on unrelated resources.
 
-* **API or Pipeline ownership only.** Leave the workers and callback running.
-  If all specs are unchanged, reverse only the top-level metadata added to
-  each affected object. Skip untouched objects after a partial failure.
-  Check all original labels and annotations and all expected additions first.
-  Preserve identical pre-existing keys. Guard each removal with JSON Patch
-  tests of the saved UID and current `resourceVersion`. Preview with server
-  dry-run, re-read before acting and verify the result. Stop for separate
-  review if a spec changed or an object has unexpected partial markers.
-* **Regular Pipeline install.** Keep workers drained. Restore only the changed
-  Deployments and backend Service in place with the saved specs, labels and
-  annotations, current `resourceVersion` and original Service IP allocation.
-  Restore the prior ownership exactly. Keep workers at zero until the API
-  and callback pass. Restart individually and reconcile job IDs before resuming the trigger.
+Restore only the affected Deployments and backend Service in place with
+the saved specs, labels, annotations and Service IP allocation. Check the
+current `resourceVersion` and prior ownership first. For Pipeline, keep workers
+drained until the API and callback pass. Restart workers individually and
+reconcile job IDs before resuming the trigger.
 
 For later changes use the same chart commit, preserve values and retain
 enough history for every worker step. Before any rollback inspect the
@@ -202,135 +159,32 @@ Verify UIDs, Service IPs, ready endpoints, authenticated reads and writes,
 `/latest/`, `/viewer`, an event stream and an entire scheduling cycle with
 legacy Pipeline before adopting Pipeline.
 
-### Roll the API in a separate window
+### Optional API standby during migration
 
-Keep legacy Pipeline and NGINX. Verify Redis is at least as far ahead as every
-saved subscriber acknowledgement and the highest event ID on every channel.
-If the sequence regressed, stop and reconcile with the consumer owners.
-A new API process loses its in-memory handles. Verify reconnect using stable
-subscriber IDs, unacknowledged event replay and a complete canary before and
-after a rollback. Bound any catch-up backlog and check actual receipts.
+The standby is available only for an already protected single-replica API
+with `migrationMode=true`, `readinessPath=/latest/` and `useRolloutDelays=true`.
+The primary must already have ten seconds of continuous readiness and a
+ten-second pre-stop delay. Keep the same image digests and external stores.
+The Gateway and issuer must still be disabled. Check capacity for a second
+pod and verify that `api-standby` is unused.
 
-Refresh backups and record the current healthy ownership revision, including
-any earlier rollback. Rehearse both directions with the pinned images. Use
-the reviewed chart throughout this window. Keep the same API binary, signing
-keys, database, Redis, Ingress and Service IP. An existing pod cannot acquire
-a pre-stop hook in place. NGINX can still dial it after Kubernetes starts
-termination, even if the new pod has passed readiness.
+1. Preview `kci_upgrade api --set migrationStandby=warm --dry-run=server --hide-secret`.
+   After review, use the same command without the preview flags. Only the
+   standby Deployment should be added. Verify its image, readiness,
+   authentication and a known record directly.
+2. Preview and review each subsequent change the same way. Setting
+   `migrationStandby=serving` switches only the existing Service selector.
+   Check EndpointSlices, actual NGINX traffic, the viewer and event delivery.
+   Keep both pods healthy until in-flight requests and long polls drain.
+3. Return to `migrationStandby=warm` to select the verified primary. Confirm
+   reconnection and job receipts. Only after the standby has drained, set
+   `migrationStandby=disabled` to remove it.
 
-#### Stage the replacement behind the existing Service
-
-Use a temporary `Deployment/api-standby` with a distinct selector. Confirm
-there are no matching workloads, pods or other Services and no competing
-writers. Check capacity for the standby **and** primary rollout surge, permission
-to create and later delete only the standby, and admission of the lifecycle
-sleep action. The standby uses the existing API references and observed image
-digests. It must stay ready for ten seconds before it counts as available.
-The ten-second pre-stop delay uses part of the termination grace period.
-
-Run **one row per upgrade** in order. Keep the private plan and the actual
-Helm revision number for each successful step. Use the arguments in that row
-with `kci_upgrade`, which preserves earlier settings. Always preview again
-from the current state. The first row starts from `ownershipOnly.enabled=true`.
-
-| Step | Arguments | Expected change |
-| --- | --- | --- |
-| A | `--set-string migrationStandby=warm` | Add only the standby. The legacy primary still serves. |
-| B | `--set-string migrationStandby=serving` | Change only the Service selector to `app=api-standby`. |
-| C | `--set ownershipOnly.enabled=false,useRolloutDelays=true --set-string readinessPath=/latest/` | Replace the off-traffic primary, pin its init images, add readiness and shutdown delay, and name the HTTP ports. The standby still serves. |
-| D | `--set-string migrationStandby=warm` | Change only the selector back to `app=api`. Keep the standby running. |
-| E | `--set-string migrationStandby=disabled` | Remove only the drained standby. Keep the protected primary. |
-
-For example, preview step A from the healthy ownership release.
-
-```bash
-step=A
-args=(--set-string migrationStandby=warm)
-kci_upgrade api "${args[@]}" --dry-run=server --hide-secret > "$private/api-$step-plan.txt"
-```
-
-Check the exact diff and server admission before applying the reviewed row.
-The chart checks the live route and selected Deployment during staged upgrades.
-Offline rendering cannot check live readiness, traffic or in-flight work.
-
-```bash
-kci_upgrade api "${args[@]}"
-kci_helm history kernelci-api -n kernelci-api
-kci_kubectl -n kernelci-api get deployment,pods -l 'app in (api,api-standby)' -o wide
-kci_kubectl -n kernelci-api get endpointslices -l kubernetes.io/service-name=api -o wide
-```
-
-* After A and C, check rollout status and the init digests. Probe the target
-  directly from inside the cluster, including `/latest/`, authentication and
-  a known record. Verify one ready pod with the intended image and no restarts.
-* At both switches keep **both** pods available. Watch both public names,
-  the internal Service, viewer, callback, authentication, writes and ingress
-  errors continuously. Match the ready EndpointSlice address and NGINX
-  upstream to the intended pod. Wait for old requests, including long polls,
-  to finish. Check subscriber reconnection, replay, event continuity and job
-  receipts before replacing or removing the old backend. A fixed sleep or a
-  successful Helm wait cannot establish drainage.
-* Before E, complete a scheduling cycle and verify both routing and the warm
-  fallback. Closing the fallback ends the immediate switch-back option.
-  After E, verify only the original Deployment and Service remain in this
-  release. Confirm the public IPs, Service allocation, workload identities
-  and unrelated resources. Keep Pipeline and Gateway work in later windows.
-
-#### Reverse one verified step at a time
-
-Stop on the first regression. Inspect live objects and stored manifests
-before each rollback, including after a partial upgrade. Helm rollback uses a
-saved manifest and bypasses template checks. Verify the destination directly
-before routing to it. Use the recorded revision numbers, including any retries.
-
-* If A fails, preserve the original route. Remove only a verified, unselected
-  standby by returning to the ownership revision.
-* If B fails, roll back to A. If D fails, roll back to C. Each changes only
-  the selector and keeps both pods alive.
-* To reverse C, first confirm that the standby serves all traffic and the
-  primary has drained. Roll back to B and verify the original primary directly.
-  It lacks readiness. After it serves requests reliably, roll back to A.
-* After E, recreate and verify the warm standby first by restoring D, then
-  follow the same reverse sequence if required. Never jump from a serving
-  standby to a revision that deletes it. Verify drainage, replay, writes and
-  job IDs after every switch. Do not replay a failed submission without first
-  checking for an existing receipt.
-
-```bash
-kci_helm rollback kernelci-api "$verified_previous_revision" -n kernelci-api --wait --history-max 60
-```
-
-### Leave Pipeline ownership mode in a later window
-
-Skip this section for a regular first install. Refresh backups and verify the
-saved `pipeline.yaml`, chart, live specs, image pins and external references
-again. Stop on drift. Preview each upgrade with `--dry-run=server --hide-secret`
-and inspect the diff before applying it.
-
-1. Pause only the trigger with `kci_upgrade pipeline --set components.trigger.replicas=0`.
-   Wait for outstanding jobs, in-memory scheduler queues and result delivery
-   to drain. Reconcile job IDs and subscriber positions.
-2. With the trigger still paused, stop the remaining nine workers through
-   `kci_upgrade pipeline` using their individual replica settings. Only
-   replica counts should change. Verify all ten worker pods have exited.
-   Record this **drained ownership revision** for rollback.
-3. Use the saved regular plan to leave ownership mode. Do not flip
-   `ownershipOnly.enabled` with the running replica counts. Verify zero
-   workers, the pinned init images, trusted API wait and callback readiness.
-
-```bash
-pipeline_rollout=(kernelci-pipeline charts/pipeline -n kernelci-pipeline
-  --reset-values -f "$private/pipeline.yaml" --history-max 60 --wait --timeout 10m)
-kci_helm upgrade "${pipeline_rollout[@]}" --dry-run=server --hide-secret > "$private/pipeline-rollout-plan.txt"
-```
-
-This rollout replaces the callback pod. After approval, run
-`kci_helm upgrade "${pipeline_rollout[@]}"`. Check the Service allocation,
-callback via NGINX and receipt of actual results before starting workers.
-On failure keep workers drained and roll back to the recorded drained
-ownership revision. Rolling back to the initial running revision would
-start all workers, including the trigger. Recheck callback delivery and
-reconcile outstanding jobs before resuming.
+The chart checks the selected Deployment and live Service during upgrades.
+A Helm rollback uses a stored manifest and bypasses these checks. Verify the
+destination before reversing a switch. After removing the standby, restore a
+verified warm revision before routing traffic to it again. Never remove a
+serving standby. Do not replay a submission without checking for a receipt.
 
 ### Resume workers after the drained Pipeline rollout
 

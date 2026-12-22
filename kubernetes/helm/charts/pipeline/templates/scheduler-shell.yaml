@@ -14,17 +14,15 @@ spec:
   template:
     metadata:
       labels: {app: scheduler-shell}
-      {{- if not (.Values.ownershipOnly | default dict).enabled }}
       annotations:
         checksum/config: {{ toJson .Values.pipelineConfig | sha256sum }}
-      {{- end }}
     spec:
       initContainers:
         {{- if dig "waitForApi" true $component }}
         {{- include "kernelci-pipeline.waitForApi" . | nindent 8 }}
         {{- end }}
         - name: credentials
-          image: {{ include "kernelci-pipeline.credentialsImage" . | quote }}
+          image: "{{ .Values.credentialsInit.image.repository }}:{{ .Values.credentialsInit.image.tag }}"
           imagePullPolicy: {{ .Values.credentialsInit.image.pullPolicy }}
           command: [tar, xzf, /tmp/k8s/k8s-credentials.tgz, -C, /tmp/secrets]
           volumeMounts:

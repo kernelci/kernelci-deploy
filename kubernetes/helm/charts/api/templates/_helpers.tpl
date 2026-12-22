@@ -31,18 +31,10 @@ Helm rollback reuses a stored manifest, so check those targets separately.
 {{- if $standby -}}
 {{- $target := ternary "api-standby" "api" (eq .Values.migrationStandby "serving") -}}
 {{- $dep := lookup "apps/v1" "Deployment" .Release.Namespace $target -}}
-{{- if or (eq $source "api") (eq $target "api") -}}
-{{- $primary := $dep -}}
-{{- if ne $target "api" -}}
-{{- $primary = lookup "apps/v1" "Deployment" .Release.Namespace "api" -}}
-{{- end -}}
-{{- if not $primary -}}
-{{- fail "expected the adopted API Deployment" -}}
-{{- end -}}
-{{- $current := first $primary.spec.template.spec.containers -}}
-{{- $legacy := not (hasKey $current "readinessProbe") -}}
-{{- if ne $legacy .Values.ownershipOnly.enabled -}}
-{{- fail "change the primary template only while the standby is already serving" -}}
+{{- if and (eq $source "api") (eq $target "api-standby") -}}
+{{- $primary := lookup "apps/v1" "Deployment" .Release.Namespace "api" -}}
+{{- if or (not $primary) (not (hasKey (first $primary.spec.template.spec.containers) "readinessProbe")) -}}
+{{- fail "the primary API must already have readiness before switching to the standby" -}}
 {{- end -}}
 {{- end -}}
 {{- if or (not $dep) $dep.metadata.deletionTimestamp
@@ -59,12 +51,10 @@ Helm rollback reuses a stored manifest, so check those targets separately.
 {{- if ne $container.image (printf "%s:%s" .Values.image.repository .Values.image.tag) -}}
 {{- fail "the selected API image must stay pinned throughout the handoff" -}}
 {{- end -}}
-{{- if or (eq $target "api-standby") (not .Values.ownershipOnly.enabled) -}}
 {{- if or (ne (dig "readinessProbe" "httpGet" "path" "" $container) "/latest/")
           (ne (int $dep.spec.minReadySeconds) 10)
           (ne (int (dig "lifecycle" "preStop" "sleep" "seconds" 0 $container)) 10) -}}
 {{- fail "the selected API must already have its rollout protections" -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

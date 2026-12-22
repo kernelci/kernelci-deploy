@@ -152,73 +152,7 @@ def check_runtime(name, before, after):
             check(probe == b.get("livenessProbe", {}), f"{name}/{key} liveness check changed")
 
 
-def api_spec(kind, spec):
-    """Compare the full legacy spec including list order and Kubernetes defaults."""
-    result = deepcopy(spec)
-    if kind == "Service":
-        for key in ("clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"):
-            result.pop(key, None)  # allocated by the cluster, never set in the chart
-        result.setdefault("type", "ClusterIP")
-        result.setdefault("internalTrafficPolicy", "Cluster")
-        result.setdefault("sessionAffinity", "None")
-        for port in result["ports"]:
-            port.setdefault("protocol", "TCP")
-        return result
-    result.setdefault("progressDeadlineSeconds", 600)
-    result.setdefault("revisionHistoryLimit", 10)
-    result.setdefault("strategy", {"type": "RollingUpdate", "rollingUpdate": {
-        "maxSurge": "25%", "maxUnavailable": "25%"}})
-    pod = result["template"]["spec"]
-    pod.setdefault("dnsPolicy", "ClusterFirst")
-    pod.setdefault("restartPolicy", "Always")
-    pod.setdefault("schedulerName", "default-scheduler")
-    pod.setdefault("securityContext", {})
-    pod.setdefault("terminationGracePeriodSeconds", 30)
-    for volume in pod.get("volumes", []):
-        for source in ("configMap", "secret"):
-            if source in volume:
-                volume[source].setdefault("defaultMode", 420)
-    for container in pod["containers"] + pod["initContainers"]:
-        container.setdefault("resources", {})
-        container.setdefault("terminationMessagePath", "/dev/termination-log")
-        container.setdefault("terminationMessagePolicy", "File")
-        if "livenessProbe" in container:
-            container["livenessProbe"].setdefault("successThreshold", 1)
-        if container["image"] in ("busybox", "curlimages/curl:latest"):
-            container.setdefault("imagePullPolicy", "Always")
-        for port in container.get("ports", []):
-            port.setdefault("protocol", "TCP")
-    return result
-
-
-def preserve_api(values, images, obj):
-    # Never copy through arbitrary pod fields, annotations or environment values.
-    annotations = obj["spec"]["template"]["metadata"].get("annotations", {})
-    stamp = annotations.get("kubectl.kubernetes.io/restartedAt", "")
-    check(isinstance(stamp, str) and (not stamp or re.fullmatch(
-        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)", stamp)),
-        "Unexpected API restart annotation")
-    values["ownershipOnly"] = {"enabled": True, "restartedAt": stamp}
-    values["readinessPath"] = ""
-    # Retain the observed digest in waitImage for the separately reviewed rollout.
-    for name in ("wait-for-mongo", "wait-for-redis"):
-        images["api"][name] = "busybox"
-
-
-def preserve_pipeline(values, images):
-    # Retain the observed init digests in values for the later drained rollout.
-    values["ownershipOnly"] = {"enabled": True}
-    values["lavaCallback"]["readinessPath"] = ""
-    for name, pins in images.items():
-        if name != BACKEND["pipeline"]:
-            values["components"][name]["replicas"] = 1
-        for init in ("wait-for-api", "credentials"):
-            if init in pins:
-                pins[init] = pins[init].split("@")[0]
-
-
-def plan(role, objects, *, ownership_only=False):
-    check(role in BACKEND, "Expected an API or Pipeline workload")
+def plan(role, objects):
     values = yaml.safe_load((PROFILES / f"{role}.yaml").read_text())
     backend = BACKEND[role]
     workloads = {backend} | set(values.get("components", {}))
@@ -270,13 +204,9 @@ def plan(role, objects, *, ownership_only=False):
     if role == "api":
         check(initial["wait-for-mongo"] == initial["wait-for-redis"], "BusyBox digest mismatch")
         values["waitImage"] = initial["wait-for-mongo"]
-        if ownership_only:
-            preserve_api(values, images, index["Deployment", "api"])
     else:
         values["waitForApi"]["image"] = initial["wait-for-api"]
         values["credentialsInit"] = {"image": image_values(initial["credentials"])}
-        if ownership_only:
-            preserve_pipeline(values, images)
     docs = render(role, values)
     expected = {("Deployment", n) for n in workloads} | {("Service", backend)}
     check(len(docs) == len(expected) and
@@ -284,27 +214,12 @@ def plan(role, objects, *, ownership_only=False):
           "Adoption must render only the expected Deployments and backend Service")
     for obj in docs:
         name, spec = obj["metadata"]["name"], obj["spec"]
-        if ownership_only:
-            kind = obj["kind"]
-            live = index[kind, name]
-            # Recovery removes only additions. Never overwrite an existing value.
-            for field in ("labels", "annotations"):
-                existing = live["metadata"].get(field, {})
-                additions = obj["metadata"].get(field, {})
-                check(all(k not in existing or existing[k] == v for k, v in additions.items()),
-                      f"Ownership transfer would overwrite {kind} {field}")
-            if kind == "Service":
-                check(not {"clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"} & spec.keys(),
-                      "Chart must not request a Service allocation")
-            check(api_spec(kind, live["spec"]) == api_spec(kind, spec),
-                  f"Ownership transfer would change the {kind}/{name} spec")
         if obj["kind"] == "Service":
             check(spec["selector"] == service["spec"]["selector"]
                   and [(p["port"], p["targetPort"]) for p in spec["ports"]] == [(80, 8000)],
                   "Chart changes backend Service routing")
             continue
-        check(spec["replicas"] == int(ownership_only or name == backend),
-              f"Unsafe replica count for {name}")
+        check(spec["replicas"] == int(name == backend), f"Unsafe replica count for {name}")
         pod = spec["template"]["spec"]
         check({c["name"]: c["image"] for c in pod["containers"] + pod["initContainers"]}
               == images[name], f"Rendered images differ for {name}")
@@ -344,13 +259,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=[*BACKEND, "config"])
     parser.add_argument("--config-dir", type=Path, help="Reviewed public Pipeline config source")
-    parser.add_argument("--ownership-only", action="store_true",
-                        help="Preserve all running API or Pipeline pods and the backend Service")
     parser.add_argument("--context", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.ownership_only and args.role not in BACKEND:
-        parser.error("--ownership-only requires api or pipeline")
     if (args.role == "config") != bool(args.config_dir):
         parser.error("--config-dir is required only for config")
     namespace = "kernelci-" + ("pipeline" if args.role == "config" else args.role)
@@ -361,7 +272,7 @@ def main():
     else:
         raw = command([*get, "deployments,services,ingresses.networking.k8s.io,pods,"
                       "endpointslices.discovery.k8s.io", "-o", "json"])
-        values = plan(args.role, json.loads(raw)["items"], ownership_only=args.ownership_only)
+        values = plan(args.role, json.loads(raw)["items"])
     os.umask(0o077)
     with args.output.open("x") as stream:
         yaml.safe_dump(values, stream, sort_keys=False)
