@@ -1,0 +1,48 @@
+- name: Read the saved renewal settings for {{ certbot_lineage }}
+  # Certbot uses ConfigObj, including nested sections for old webroot settings.
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import sys
+        from configobj import ConfigObj
+        params = ConfigObj(sys.argv[1], file_error=True)["renewalparams"]
+        print(params.get("authenticator", ""))
+        print(params.get("renew_hook", ""))
+      - "/etc/letsencrypt/renewal/{{ certbot_lineage }}.conf"
+  register: certbot_settings
+  check_mode: false
+  changed_when: false
+
+- name: Migrate {{ certbot_lineage }} to the staging renewal settings
+  when: certbot_settings.stdout_lines != ['nginx', certbot_deploy_hook]
+  vars:
+    certbot_renew_command:
+      - /usr/bin/certbot
+      - renew
+      - --cert-name
+      - "{{ certbot_lineage }}"
+      - --authenticator
+      - nginx
+      - --deploy-hook
+      - "{{ certbot_deploy_hook }}"
+      - --no-random-sleep-on-renew
+      - --non-interactive
+  block:
+    - name: Report pending renewal settings change
+      ansible.builtin.debug:
+        msg: "{{ certbot_lineage }} needs a test renewal and one live renewal to save the settings."
+      changed_when: true
+      when: ansible_check_mode
+
+    - name: Test the new settings against Let's Encrypt staging
+      ansible.builtin.command:
+        argv: "{{ certbot_renew_command + ['--dry-run'] }}"
+      changed_when: false
+
+    # Certbot 2.1 saves new renewal options after a successful live renewal.
+    - name: Renew the existing certificate and persist the tested settings
+      ansible.builtin.command:
+        argv: "{{ certbot_renew_command + ['--force-renewal'] }}"
+      changed_when: true
