@@ -113,6 +113,10 @@ spec:
         - path:
             type: PathPrefix
             value: /
+      # Envoy defaults to 15s. Storing a large result tree takes longer, and
+      # clients retry on 504 although the API completes the original request.
+      timeouts:
+        request: "120s"
       backendRefs:
         - name: api
           port: {{ .Values.service.port }}
