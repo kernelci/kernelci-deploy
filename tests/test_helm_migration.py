@@ -118,6 +118,8 @@ class HelmMigrationTests(unittest.TestCase):
                 listener = docs["Gateway", role]["spec"]["listeners"][1]
                 self.assertEqual(listener["tls"]["certificateRefs"][0]["name"], role + "-tls")
                 if role == "api":
+                    api = docs["HTTPRoute", "api"]["spec"]["rules"][0]
+                    self.assertEqual(api["timeouts"], {"request": "120s"})
                     events = docs["HTTPRoute", "api-events"]["spec"]["rules"][0]
                     self.assertEqual(events["timeouts"], {"request": "0s", "backendRequest": "0s"})
                     self.assertEqual(docs["BackendTrafficPolicy", "api-events"]["spec"]
